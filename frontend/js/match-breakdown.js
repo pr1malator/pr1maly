@@ -7,6 +7,7 @@ import { API } from './api.js';
 import { esc } from './escape.js';
 import { modelOptions } from './ai-models.js';
 import { hooks } from './hooks.js';
+import { matchResult, resultStyle } from './match-result.js';
 import { closeSettingsModal, closeUploadModal, loadAccounts, loadFriends } from './accounts.js';
 import { loadSteamStatus, onSettingsTabShown } from './steam-panel.js';
 import { loadReanalyzeList } from '../reanalyze.js';
@@ -713,15 +714,14 @@ function renderMatchDetail(m) {
   currentMatchData = m;
   // Store match data globally
   currentMapName = m.map_name || '';
-  const matchResult = (m.match_result || '').toLowerCase();
-  const isMatchWin = matchResult === 'win' || matchResult === 'victory';
-  document.documentElement.dataset.matchResult = isMatchWin ? 'win' : 'loss';
+  const outcome = resultStyle(m);
+  document.documentElement.dataset.matchResult = matchResult(m);
 
   // Hero section
   const heroSection = document.querySelector('section.border-l-8');
   if (heroSection) {
-    heroSection.classList.remove('border-secondary', 'border-good', 'border-error');
-    heroSection.classList.add(isMatchWin ? 'border-good' : 'border-error');
+    heroSection.classList.remove('border-secondary', 'border-good', 'border-error', 'border-outline-variant');
+    heroSection.classList.add(outcome.border);
   }
 
   const mapBadge = document.querySelector('.bg-secondary\\/10.text-secondary');
@@ -777,8 +777,7 @@ function renderMatchDetail(m) {
   const scoreEl = document.querySelector('h1.text-5xl');
   if (scoreEl) {
     const result = m.match_result || '';
-    const resultColor = isMatchWin ? 'text-good' : 'text-error';
-    scoreEl.innerHTML = `${m.team_score || 0} <span class="text-primary">:</span> ${m.enemy_score || 0} <span class="${resultColor} ml-4 text-2xl font-light tracking-widest">${result.toUpperCase()}</span>`;
+    scoreEl.innerHTML = `${m.team_score || 0} <span class="text-primary">:</span> ${m.enemy_score || 0} <span class="${outcome.text} ml-4 text-2xl font-light tracking-widest">${result.toUpperCase()}</span>`;
   }
 
   // Hero stats
@@ -2655,9 +2654,7 @@ async function loadMatchList() {
     }
 
     for (const m of matches) {
-      const isWin = m.match_result === 'Victory' || m.match_result === 'win';
-      const borderColor = isWin ? 'border-good' : 'border-error';
-      const scoreColor = isWin ? 'text-good' : 'text-error';
+      const { label: resultLabel, text: resultColor, border: borderColor } = resultStyle(m);
       const dateStr = m.date || '';
       const partialBadge = m.partial_import
         ? '<div class="mt-1 inline-flex items-center gap-1 rounded-full bg-caution/15 text-caution px-2 py-0.5 text-[9px] font-bold uppercase tracking-widest"><span class="material-symbols-outlined text-[10px]">warning</span>Partial</div>'
@@ -2677,7 +2674,7 @@ async function loadMatchList() {
               ${playerTag && !filterSteamId ? '<div class="text-[9px] text-secondary font-bold">'+esc(playerTag)+'</div>' : ''}
             </div>
           </div>
-          <div class="md:col-span-2 font-headline text-xl font-bold ${scoreColor}">${m.team_score||0} - ${m.enemy_score||0}</div>
+          <div class="md:col-span-2 font-headline text-xl font-bold ${resultColor}">${m.team_score||0} - ${m.enemy_score||0}</div>
           <div class="hidden md:block md:col-span-2">
             <div class="text-[10px] font-bold text-on-surface-variant uppercase mb-1">K / D / A</div>
             <div class="text-sm font-bold text-on-surface">${m.kills||0} / ${m.deaths||0} / ${m.assists||0}</div>
@@ -2688,7 +2685,7 @@ async function loadMatchList() {
           </div>
           <div class="md:col-span-2 text-right md:text-left">
             <div class="text-[10px] font-bold text-on-surface-variant uppercase mb-1">STATUS</div>
-            <div class="text-xs font-bold ${isWin ? 'text-good' : 'text-error'} uppercase tracking-widest">${isWin ? 'VICTORY' : 'DEFEAT'}</div>
+            <div class="text-xs font-bold ${resultColor} uppercase tracking-widest">${resultLabel}</div>
           </div>
           <div class="hidden md:flex md:col-span-2 justify-end gap-2">
             <span class="material-symbols-outlined text-on-surface-variant group-hover:text-primary transition-colors">analytics</span>

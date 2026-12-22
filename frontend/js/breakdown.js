@@ -6,6 +6,7 @@ import { API } from './api.js';
 import { esc } from './escape.js';
 import { modelOptions } from './ai-models.js';
 import { hooks } from './hooks.js';
+import { resultCounts } from './match-result.js';
 import { closeSettingsModal, closeUploadModal, loadAccounts, loadFriends } from './accounts.js';
 import { loadSteamStatus, onSettingsTabShown } from './steam-panel.js';
 import { loadReanalyzeList } from '../reanalyze.js';
@@ -722,10 +723,10 @@ function _renderPerfPanel(prefix, trends, perf) {
   }
 
   // Win Rate
-  const wins = pts.filter(d => (d.match_result || '').toLowerCase() === 'win').length;
+  const { wins, text: resultText } = resultCounts(pts);
   const wr = n ? (wins / n * 100) : 0;
   el(prefix + '-winrate').textContent = wr.toFixed(0) + '%';
-  el(prefix + '-winrate-detail').textContent = wins + 'W / ' + (n - wins) + 'L';
+  el(prefix + '-winrate-detail').textContent = resultText;
   const wrBar = el(prefix + '-winrate-bar');
   if (wrBar) wrBar.style.width = wr.toFixed(1) + '%';
 

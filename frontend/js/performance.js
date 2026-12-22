@@ -6,6 +6,7 @@ import { API } from './api.js';
 import { esc } from './escape.js';
 import { modelOptions } from './ai-models.js';
 import { hooks } from './hooks.js';
+import { matchResult, resultStyle } from './match-result.js';
 import { closeSettingsModal, closeUploadModal, loadAccounts, loadFriends } from './accounts.js';
 import { loadReanalyzeList, renderStaleBanner } from '../reanalyze.js';
 
@@ -304,7 +305,7 @@ function renderKPIs(trends, matches) {
   const totalD = pts.reduce((s,d) => s + (d.deaths||0), 0);
   const kd = totalD ? (totalK / totalD).toFixed(2) : '0.00';
   // Win rate
-  const wins = pts.filter(d => d.match_result === 'Victory').length;
+  const wins = pts.filter(d => matchResult(d) === 'win').length;
   const winRate = n ? ((wins / n) * 100).toFixed(1) : '0.0';
   // KPIs
   const kpiCards = document.querySelectorAll('.grid.grid-cols-2.md\\:grid-cols-5 > div');
@@ -369,15 +370,11 @@ function renderRecentMatches(matches) {
   let html = '';
   const recent = matches.slice(0, 10);
   for (const m of recent) {
-    const isWin = m.match_result === 'Victory';
-    const borderColor = isWin ? 'border-secondary' : 'border-error';
-    const scoreColor = isWin ? 'text-secondary' : 'text-error';
-    const statusColor = isWin ? 'text-secondary' : 'text-error';
+    const { label: result, text: resultColor, border: borderColor } = resultStyle(m);
     const score = `${m.team_score || 0} - ${m.enemy_score || 0}`;
     const kda = `${m.kills || 0} / ${m.deaths || 0} / ${m.assists || 0}`;
     const rating = (m.hltv_rating || 0).toFixed(2);
     const ratingColor = (m.hltv_rating || 0) >= 1.0 ? 'text-secondary' : 'text-on-surface';
-    const result = m.match_result === 'Victory' ? 'VICTORY' : m.match_result === 'Defeat' ? 'DEFEAT' : (m.match_result || '').toUpperCase();
     const isPartial = !!m.partial_import;
     const partialBadge = isPartial
       ? '<div class="mt-1 inline-flex items-center gap-1 rounded-full bg-caution/15 text-caution px-2 py-0.5 text-[9px] font-bold uppercase tracking-widest"><span class="material-symbols-outlined text-[10px]">warning</span>Partial Import</div>'
@@ -395,7 +392,7 @@ function renderRecentMatches(matches) {
           ${partialBadge}${staleBadge}
         </div>
       </div>
-      <div class="md:col-span-2 font-headline text-xl font-bold ${scoreColor}">${score}</div>
+      <div class="md:col-span-2 font-headline text-xl font-bold ${resultColor}">${score}</div>
       <div class="hidden md:block md:col-span-2">
         <div class="text-[10px] font-bold text-on-surface-variant uppercase mb-1">K / D / A</div>
         <div class="text-sm font-bold text-on-surface">${kda}</div>
@@ -406,7 +403,7 @@ function renderRecentMatches(matches) {
       </div>
       <div class="md:col-span-2 text-right md:text-left">
         <div class="text-[10px] font-bold text-on-surface-variant uppercase mb-1">STATUS</div>
-        <div class="text-xs font-bold ${statusColor} uppercase tracking-widest">${result}</div>
+        <div class="text-xs font-bold ${resultColor} uppercase tracking-widest">${result}</div>
       </div>
       <div class="hidden md:flex md:col-span-2 justify-end">
         <span class="material-symbols-outlined text-on-surface-variant group-hover:text-primary transition-colors">analytics</span>

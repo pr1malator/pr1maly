@@ -950,10 +950,9 @@ function drawTrendChart(dataPoints, canvasId = 'trend-chart') {
     ctx.beginPath(); ctx.moveTo(pad.left, gy); ctx.lineTo(pad.left + cw, gy); ctx.stroke();
   }
 
-  // Win / loss markers above chart
+  // Win / loss / draw markers above chart
   pts.forEach((d, i) => {
-    const won = (d.match_result || '').toLowerCase() === 'win';
-    ctx.fillStyle = won ? '#34d39999' : '#f8717199';
+    ctx.fillStyle = { win: '#34d39999', loss: '#f8717199' }[(d.match_result || '').toLowerCase()] || '#94a3b899';
     ctx.beginPath(); ctx.arc(getX(i), pad.top - 6, 3, 0, Math.PI * 2); ctx.fill();
   });
 

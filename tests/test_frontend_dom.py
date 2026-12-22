@@ -328,3 +328,59 @@ def test_a_saved_model_that_is_no_longer_listed_is_not_swapped(page, tmp_path):
     assert "api_key" not in sent["providers"]["openai"]
     # Another provider starts on its own default, not on its first model.
     assert result["other"]["selected"] == PROVIDERS["anthropic"]["default_model"]
+
+
+def _shown_results(page, results, tmp_path):
+    """What `page` shows for matches that ended the way `results` lists."""
+    if not shutil.which("node") or not (_DOMTEST / "node_modules" / "jsdom").is_dir():
+        pytest.skip("needs Node and tools/domtest dependencies")
+    matches = [
+        {"match_id": str(i), "map_name": "de_nuke", "match_result": result,
+         "team_score": 12, "enemy_score": 12, "hltv_rating": 1.0, "adr": 80, "kast": 70,
+         "kills": 10, "deaths": 10}
+        for i, result in enumerate(results)
+    ]
+    fixtures = tmp_path / "api.json"
+    fixtures.write_text(json.dumps({
+        "/api/matches": matches,
+        "/api/matches/0": matches[0],
+        "/api/trends": {"averages": {}, "data_points": matches},
+    }), encoding="utf-8")
+    done = subprocess.run(
+        ["node", "results.mjs", page],
+        cwd=_DOMTEST, capture_output=True, text=True, encoding="utf-8", timeout=120,
+        env={**os.environ, "DOMTEST_API_FIXTURES": str(fixtures)}, check=False,
+    )
+    assert done.returncode == 0, done.stderr[-3000:]
+    return json.loads(done.stdout)
+
+
+@pytest.mark.parametrize("page", ["match-breakdown.html", "performance.html"])
+def test_a_draw_is_not_listed_as_a_defeat(page, tmp_path):
+    shown = _shown_results(page, ["win", "loss", "draw"], tmp_path)
+    assert shown["errors"] == []
+    assert shown["rows"] == [
+        ["VICTORY", False, False], ["DEFEAT", True, True], ["DRAW", False, False],
+    ]
+
+
+def test_the_dashboard_counts_wins(tmp_path):
+    """It compared against "Victory" while matches say "win", so it showed 0%."""
+    shown = _shown_results("performance.html", ["win", "loss", "draw", "win"], tmp_path)
+    assert shown["winRateCard"] == "50.0%"
+
+
+@pytest.mark.parametrize(("results", "detail"), [
+    (["win", "loss", "draw", "win"], "2W / 1L / 1D"),
+    (["win", "loss", "win", "win"], "3W / 1L"),
+])
+def test_the_trend_page_counts_draws_apart_from_losses(results, detail, tmp_path):
+    shown = _shown_results("breakdown.html", results, tmp_path)
+    assert shown["trend"][1] == detail
+
+
+@pytest.mark.parametrize(("result", "red"), [("draw", False), ("loss", True)])
+def test_a_drawn_match_is_not_headed_in_red(result, red, tmp_path):
+    shown = _shown_results("match-breakdown.html?id=0", [result], tmp_path)
+    assert shown["header"] == f"12 : 12 {result.upper()}"
+    assert shown["headerRed"] is red
