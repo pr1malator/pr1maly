@@ -184,7 +184,11 @@ async function doFactoryReset() {
   btn.disabled = true; btn.textContent = 'RESETTING...';
   status.classList.add('hidden');
   try {
-    const res = await fetch(API + '/factory-reset', { method: 'POST' });
+    const res = await fetch(API + '/factory-reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ delete_backups: document.getElementById('reset-backups-check').checked }),
+    });
     const data = await res.json();
     if (data.status === 'ok') {
       status.textContent = 'Reset complete. Reloading...';

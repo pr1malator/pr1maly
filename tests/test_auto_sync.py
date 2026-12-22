@@ -13,6 +13,8 @@ dependencies arrive as AutoSyncOps and every one of them is a fake.
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 
 from src.services.auto_sync import (
@@ -21,6 +23,7 @@ from src.services.auto_sync import (
     BUSY_WAIT,
     MAX_ACTIVITY,
     PLAYING_WAIT,
+    SIGNIN_WAIT,
     SKIP_AFTER,
     AutoSync,
     AutoSyncOps,
@@ -41,6 +44,7 @@ class Env:
     """Everything the loop asks the app for, under the test's control."""
 
     def __init__(self):
+        self.history = None
         self.playing = {"playing": False, "detail": ""}
         self.presence_calls = 0
         self.pending: list[str | None] = [None]
@@ -52,6 +56,8 @@ class Env:
         self.job_raises: Exception | None = None
         self.job_calls: list[tuple] = []
         self.last_error: str | None = None
+        self.signin: dict | None = None
+        self.due: list[str] = []
 
     def _is_playing(self):
         self.presence_calls += 1
@@ -87,6 +93,9 @@ class Env:
             outstanding=self._outstanding,
             run_job=self._run_job,
             last_job_error=lambda: self.last_error,
+            signin_problem=lambda: self.signin,
+            signin_due=lambda: self.due,
+            history_problem=lambda: self.history,
         )
 
 
@@ -289,6 +298,121 @@ def test_a_failed_check_backs_off(sync, env):
 
 
 # ---------------------------------------------------------------------------
+# A sign-in Steam no longer accepts
+# ---------------------------------------------------------------------------
+
+REFUSED = {"reason": "invalid", "accounts": ["Main"], "alternatives": ["Alt"],
+           "detail": "Main has to sign in to Steam again."}
+
+
+def test_a_known_dead_sign_in_holds_instead_of_retrying(sync, env):
+    env.signin = REFUSED
+    env.outstanding_values = [3]
+
+    assert [sync.step(CFG) for _ in range(5)] == [SIGNIN_WAIT] * 5
+
+    assert env.job_calls == []
+    snapshot = sync.snapshot()
+    assert snapshot["phase"] == "signin"
+    assert "Main" in snapshot["detail"]
+    assert snapshot["failure_streak"] == 0
+    # Asked once, not once per cycle.
+    assert len(snapshot["activity"]) == 1
+
+
+def test_a_download_refused_by_steam_asks_rather_than_backs_off(sync, env):
+    env.outstanding_values = [2]
+    env.job_code = 1
+
+    def refused(job_type, args):
+        env.signin = REFUSED
+        return 1
+
+    env._run_job = refused
+    sync._ops = env.ops()
+
+    assert sync.step(CFG) == SIGNIN_WAIT
+    assert sync.snapshot()["phase"] == "signin"
+    assert sync.snapshot()["totals"]["failed"] == 0
+
+
+def test_demos_already_on_disk_are_still_imported_while_held(sync, env):
+    env.signin = REFUSED
+    env.pending = ["pr1maly_1.dem"]
+    sync.step(CFG)
+    assert sync.snapshot()["totals"]["imported"] == 1
+
+
+def test_it_carries_on_by_itself_once_the_sign_in_works(sync, env):
+    env.signin = REFUSED
+    env.outstanding_values = [1]
+    sync.step(CFG)
+
+    env.signin = None
+    env.pending = [None, "pr1maly_new.dem"]
+
+    assert sync.step(CFG) == 0
+    assert env.job_calls[0][0] == "download"
+    assert sync.snapshot()["last_error"] is None
+
+
+def test_the_chosen_account_is_the_one_that_signs_in(sync, env):
+    env.outstanding_values = [1]
+    sync.step({**CFG, "account": "Alt"})
+    assert env.job_calls == [("download", ["fetch.js", "--limit", "1", "--resolver", "Alt"])]
+
+
+def test_an_idle_loop_confirms_the_sign_in_when_it_is_due(sync, env):
+    env.due = ["Main"]
+    assert sync.step(CFG) == CFG["idle_check_minutes"] * 60
+    assert env.job_calls[-1] == ("signin", ["check-auth.js", "Main"])
+
+
+def test_an_idle_check_that_finds_a_dead_sign_in_asks(sync, env):
+    env.due = ["Main"]
+
+    def run(job_type, args):
+        if job_type == "signin":
+            env.signin = REFUSED
+            return 1
+        return 0
+
+    env._run_job = run
+    sync._ops = env.ops()
+    assert sync.step(CFG) == SIGNIN_WAIT
+    assert sync.snapshot()["phase"] == "signin"
+
+
+def test_steam_not_answering_the_sign_in_check_is_not_a_refusal(sync, env):
+    env.due = ["Main"]
+    env._run_job = lambda job_type, args: 2 if job_type == "signin" else 0
+    sync._ops = env.ops()
+    assert sync.step(CFG) == CFG["idle_check_minutes"] * 60
+    assert sync.snapshot()["phase"] == "waiting"
+
+
+def test_nudge_and_stop_cut_a_wait_short(env):
+    """Switching account should not take effect half an hour later."""
+    sync = AutoSync(env.ops())
+    stepped = threading.Semaphore(0)
+
+    def step(cfg):
+        stepped.release()
+        return 600
+
+    sync.step = step
+    sync.start()
+    try:
+        assert stepped.acquire(timeout=5)
+        sync.nudge()
+        assert stepped.acquire(timeout=5), "nudge did not end the wait"
+    finally:
+        sync.request_stop()
+        sync._thread.join(timeout=5)
+    assert not sync.is_running()
+
+
+# ---------------------------------------------------------------------------
 # Backoff
 # ---------------------------------------------------------------------------
 
@@ -342,3 +466,16 @@ def test_snapshot_copies_its_collections(sync):
 
     assert len(sync.snapshot()["activity"]) == 1
     assert sync.snapshot()["totals"]["imported"] == 0
+
+
+def test_up_to_date_is_not_claimed_for_an_account_that_was_not_checked(env, sync):
+    """Every account failed and the page said "up to date", for three months."""
+    env.history = "Main not checked: enter a recent share code."
+    assert sync.step(CFG) == CFG["idle_check_minutes"] * 60
+    state = sync.snapshot()
+    assert state["detail"] == env.history and state["last_error"] == env.history
+
+    env.history = None
+    sync.step(CFG)
+    state = sync.snapshot()
+    assert "up to date" in state["detail"] and state["last_error"] is None

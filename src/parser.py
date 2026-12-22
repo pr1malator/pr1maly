@@ -759,7 +759,11 @@ def read_demo_map(demo_path: str | Path) -> str | None:
         from demoparser2 import DemoParser  # type: ignore[import-untyped]
         parser = DemoParser(str(demo_path))
         return parser.parse_header().get("map_name") or None
-    except Exception:
+    except BaseException as exc:
+        # A truncated file makes the parser panic, which is not an Exception.
+        # One of those in the folder must not take the whole scan down.
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            raise
         return None
 
 

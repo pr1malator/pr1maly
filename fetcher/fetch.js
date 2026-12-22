@@ -32,6 +32,8 @@ const GlobalOffensive = require('globaloffensive');
 
 const { loadAccounts, resolveOutputDir } = require('./lib/paths');
 const tokens = require('./lib/tokens');
+const authstatus = require('./lib/authstatus');
+const signin = require('./lib/signin');
 const ledger = require('./lib/ledger');
 const { buildDemInfo } = require('./lib/deminfo');
 const { downloadWithRetry } = require('./lib/download');
@@ -63,13 +65,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ─── error classification ────────────────────────────────────────────────────
 
-/** Steam results that mean "this refresh token is dead, log in again". */
-function isDeadTokenError(err) {
-  const E = SteamUser.EResult;
-  const dead = [E.InvalidPassword, E.AccessDenied, E.Expired, E.Revoked].filter(
-    (v) => v !== undefined
+/** Only signing in again fixes this one, so say so rather than suggest a retry. */
+function deadTokenError(account, detail) {
+  return new Error(
+    `stored token is no longer valid. ${detail} Re-authenticate with:\n` +
+      `      npm run auth -- ${account.name}`
   );
-  return dead.includes(err.eresult);
 }
 
 /**
@@ -113,7 +114,7 @@ function sessionConflictMessage(account, { alternativesAvailable }) {
 // ─── steam / game coordinator ────────────────────────────────────────────────
 
 /** Log in and connect to the CS2 Game Coordinator. */
-function connect(client, csgo, account, refreshToken, { alternativesAvailable }) {
+function connect(client, csgo, account, entry, { alternativesAvailable }) {
   return new Promise((resolve, reject) => {
     let settled = false;
 
@@ -137,6 +138,9 @@ function connect(client, csgo, account, refreshToken, { alternativesAvailable })
     );
 
     client.once('loggedOn', () => {
+      // Recorded here, not on connectedToGC: the sign-in is good even when the
+      // Game Coordinator behind it is down.
+      signin.recordAccepted(account, entry);
       // Appearing "in game" is what gets us a GC session.
       client.gamesPlayed([CS2_APPID]);
     });
@@ -148,23 +152,26 @@ function connect(client, csgo, account, refreshToken, { alternativesAvailable })
         const conflict = new Error(sessionConflictMessage(account, { alternativesAvailable }));
         conflict.sessionConflict = true;
         done(conflict);
-      } else if (isDeadTokenError(err)) {
-        done(
-          new Error(
-            `stored token is no longer valid (${err.message}). Re-authenticate with:\n` +
-              `      npm run auth -- ${account.name}`
-          )
-        );
+      } else if (signin.isDeadTokenError(err)) {
+        const detail = signin.refusalDetail(err);
+        signin.recordRefused(account, entry, detail);
+        done(deadTokenError(account, detail));
       } else {
         done(err);
       }
     });
 
-    client.logOn({ refreshToken });
+    client.logOn({ refreshToken: entry.refreshToken });
   });
 }
 
-function openSession(account, entry, options) {
+async function openSession(account, entry, options) {
+  const local = signin.inspectToken(entry.refreshToken);
+  if (!local.usable) {
+    signin.recordRefused(account, entry, local.detail);
+    throw deadTokenError(account, local.detail);
+  }
+
   const client = new SteamUser({ autoRelogin: false });
   const csgo = new GlobalOffensive(client);
 
@@ -178,7 +185,7 @@ function openSession(account, entry, options) {
     }
   };
 
-  return connect(client, csgo, account, entry.refreshToken, options).then(
+  return connect(client, csgo, account, entry, options).then(
     () => ({ client, csgo, close }),
     (err) => {
       close();
@@ -392,6 +399,15 @@ async function runLedgerMode(accounts, stored, outputDir, { dryRun, resolverName
     throw new Error('No authenticated accounts to resolve share codes with.');
   }
 
+  // Knocking again with a token Steam has already refused only earns a rate
+  // limit. If every one of them was refused, try anyway: this run may have been
+  // started precisely to find out.
+  const usable = candidates.filter((a) => {
+    const verdict = authstatus.current(a.name, stored[a.name]);
+    return !verdict || verdict.state !== 'invalid';
+  });
+  if (usable.length) candidates = usable;
+
   if (dryRun) {
     for (const item of pending) {
       console.log(`  + ${item.label}: ${item.shareCode} would be resolved and downloaded`);
@@ -410,7 +426,10 @@ async function runLedgerMode(accounts, stored, outputDir, { dryRun, resolverName
     try {
       process.stdout.write(`Resolver    : trying ${account.name}... `);
       session = await openSession(account, stored[account.name], {
-        alternativesAvailable: index < candidates.length - 1,
+        // A forced resolver is the only one tried, not the only one there is.
+        alternativesAvailable: resolverName
+          ? accounts.some((a) => a.name !== account.name && stored[a.name])
+          : index < candidates.length - 1,
       });
       resolver = account;
       console.log('connected');

@@ -301,10 +301,10 @@ works fully without AI — these features are additive.
 
 | Provider | Example Models |
 |----------|---------------|
-| **OpenAI** | GPT-4.1, GPT-5.4-mini, O3, O4-mini |
-| **Anthropic** | Claude Opus, Sonnet, Haiku |
-| **Google Gemini** | Gemini 2.5, 3.1 |
-| **Mistral** | Large, Medium, Small, Codestral |
+| **OpenAI** | GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.1 Terra, GPT-6 Luna |
+| **Anthropic** | Claude Fable 5.2, Opus 5.6, Sonnet 5.6, Haiku 5.5 |
+| **Google Gemini** | Gemini 4 Carbon, 4 Neon, Helium, 3.8 Flash, 3.5 Flash-Lite |
+| **Mistral** | Large 4, 5 Flash, Small 4, 5 Nano |
 
 ### Setup
 
@@ -316,7 +316,7 @@ curl -X PUT http://localhost:8000/api/ai/config \
   -H "Content-Type: application/json" \
   -d '{
     "active_provider": "openai",
-    "active_model": "gpt-4.1",
+    "active_model": "gpt-6.1-terra",
     "providers": {
       "openai": { "api_key": "sk-..." }
     }
@@ -482,6 +482,15 @@ happen to have open while the app is running.
 | `GET` | `/api/sync/scan` | Scan for new `.dem` files; optional `?steam_id=` to filter by player |
 | `POST` | `/api/sync/process` | Process selected demo files (JSON body: `{"files": [...]}`) |
 
+### Backups
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/api/backups` | List backups, newest first, and whether the last update started without one |
+| `POST` | `/api/backups` | Make one now |
+| `POST` | `/api/backups/{name}/restore` | Put one back, after backing up what is there |
+| `DELETE` | `/api/backups/{name}` | Delete one |
+
 ### Storage
 
 Demos are only needed until they are analysed — every feature, including the 2D
@@ -533,12 +542,13 @@ failing when it is absent, so the app works normally without it.
 | `PUT` | `/api/steam/api-key` | Store the Steam Web API key (one key covers all accounts) |
 | `PUT` | `/api/steam/accounts/{name}` | Store an account's match-sharing auth code and starting share code |
 | `POST` | `/api/steam/auth/{name}` | Start a QR sign-in; the QR image is returned via `/api/steam/job` events |
+| `POST` | `/api/steam/signin/check` | Ask Steam whether the stored sign-ins still work (optional JSON body: `{"account": "..."}`) |
 | `POST` | `/api/steam/check` | Look for matches played since the last check (no Steam session needed) |
 | `POST` | `/api/steam/download` | Download demos for everything outstanding |
 | `GET` | `/api/steam/job` | Poll the running (or last) job for live output |
 | `POST` | `/api/steam/job/cancel` | Stop the running job (used when a QR sign-in is dismissed) |
 | `GET` | `/api/steam/auto-sync` | Auto-Sync settings and live state |
-| `PUT` | `/api/steam/auto-sync` | Turn Auto-Sync on/off, set the interval and the CS2 pause |
+| `PUT` | `/api/steam/auto-sync` | Turn Auto-Sync on/off, set the interval, the CS2 pause and the account that signs in |
 | `GET` | `/api/steam/presence` | Whether a tracked account is in CS2 right now |
 
 #### Auto-Sync
@@ -560,6 +570,15 @@ Game Coordinator login can drop you out of the game. If privacy hides the field
 the UI says so and carries on rather than guessing. The behaviour is opt-out
 (**Pause while CS2 is running**).
 
+**Sign-in.** A stored sign-in can stop working at any time: it expires, or a
+password change ends it. Auto-Sync confirms it with Steam once a day while idle,
+every download confirms it too, and **Check sign-ins** in **Settings → Steam**
+does it on demand. The check is a real Steam logon, but it never launches CS2.
+When Steam refuses, Auto-Sync stops retrying and asks: sign in again, use another
+account, or turn it off. It carries on by itself once there is a sign-in that
+works. Steam merely being unreachable is not treated as a refusal. **Sign in as**
+picks the account it uses; the default is any account that works.
+
 Auto-Sync never disables itself over an error — a Steam outage or one
 unparseable demo should not silently end a background job you expect to still be
 running. Failures back off exponentially (1 min → 30 min ceiling), and a demo
@@ -580,6 +599,24 @@ curl -X POST http://localhost:8000/api/matches/upload \
   -F "context_notes=ranked game" \
   -F "tags=solo queue,good game"
 ```
+
+---
+
+## Backups
+
+**Settings → Backups** makes a copy of your matches, AI chats, notes, accounts
+and settings, and puts one back. Demo files are not included.
+
+One is also made automatically the first time a new version starts, before it
+opens the database. The app never installs updates itself, so this covers
+however you update it: a rebuild, a `git pull`, a new release. The last five of
+those are kept, and the one holding the most matches is never removed
+automatically. Backups you make yourself stay until you delete them. A restore
+first backs up what it replaces.
+
+They are zip files in `data/backups/`, on the same disk as your data, so copy
+one elsewhere now and then. They contain your Steam sign-ins and API keys:
+**do not share them.** A factory reset keeps them unless you tick the box.
 
 ---
 
@@ -637,7 +674,8 @@ The test suite covers the processor, database, and API layers.
 
 ## Wiping Data
 
-Delete the SQLite database to start fresh:
+**Settings → Reset** clears everything. To delete only the match history, remove
+the database (make a backup first if you might want it back):
 
 ```bash
 # Linux / macOS
@@ -665,6 +703,7 @@ pr1maly/
 ├── docker-compose.yml
 ├── .env.example          # DEMO_HOST_DIR and friends
 ├── data/
+│   ├── backups/          # Backups (contain credentials)
 │   ├── steamID           # Active Steam ID (legacy, managed by accounts)
 │   ├── onboarding.json   # Onboarding wizard state
 │   ├── accounts.json     # Multi-account configuration
@@ -675,6 +714,7 @@ pr1maly/
 │   ├── storage_config.json    # Demo retention settings
 │   ├── auto_sync.json         # Auto-Sync settings (survives restarts)
 │   ├── steam_tokens.json      # Steam refresh tokens (fetcher, owner-only)
+│   ├── steam_auth_status.json # Whether Steam still accepts them (fetcher)
 │   └── steam_sharecodes.json  # Match ledger + Web API key (fetcher, owner-only)
 ├── frontend/
 │   ├── performance.html  # Main dashboard

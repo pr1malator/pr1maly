@@ -1,8 +1,10 @@
 import './theme-actions.js';
+import { loadBackups } from './backups.js';
 import { loadUpdateStatus } from './updates.js';
 import { registerActions, actionArgs } from './actions.js';
 import { API } from './api.js';
 import { esc } from './escape.js';
+import { modelOptions } from './ai-models.js';
 import { hooks } from './hooks.js';
 import { closeSettingsModal, closeUploadModal, loadAccounts, loadFriends } from './accounts.js';
 import { loadSteamStatus, onSettingsTabShown } from './steam-panel.js';
@@ -27,7 +29,7 @@ function openSettingsModal(tab) {
 document.getElementById('settings-modal').addEventListener('click', e => { if (e.target === e.currentTarget) closeSettingsModal(); });
 
 function switchSettingsTab(tab) {
-  const tabs = ['accounts', 'friends', 'ai', 'steam', 'storage', 'reanalyze', 'updates', 'reset'];
+  const tabs = ['accounts', 'friends', 'ai', 'steam', 'storage', 'reanalyze', 'backups', 'updates', 'reset'];
   tabs.forEach(t => {
     const btn = document.getElementById('settings-tab-' + t);
     const panel = document.getElementById('settings-' + t + '-panel');
@@ -43,6 +45,7 @@ function switchSettingsTab(tab) {
   if (tab === 'friends') loadFriends();
   if (tab === 'steam') loadSteamStatus();
   if (tab === 'reanalyze') loadReanalyzeList();
+  if (tab === 'backups') loadBackups();
   if (tab === 'updates') loadUpdateStatus();
   onSettingsTabShown(tab);
 }
@@ -101,13 +104,8 @@ function renderAISettings() {
     status.className = 'text-[9px] text-on-surface-variant mt-1';
   }
 
-  const modelSel = document.getElementById('ai-settings-model');
-  const models = _aiProviders[_selectedProvider]?.models || [];
-  const active = _aiConfig.active_model || prov.default_model
-    || _aiProviders[_selectedProvider]?.default_model || models[0];
-  modelSel.innerHTML = models.map(m =>
-    `<option value="${esc(m)}" ${m === active ? 'selected' : ''}>${esc(m)}</option>`
-  ).join('');
+  document.getElementById('ai-settings-model').innerHTML =
+    modelOptions(_aiProviders, _aiConfig, _selectedProvider);
   document.getElementById('ai-system-instructions').value = _aiConfig.system_instructions || '';
 }
 
@@ -146,15 +144,7 @@ function renderAIModelOptions(provId, modelId) {
   const provSel = document.getElementById(provId || 'ai-provider-select');
   const modelSel = document.getElementById(modelId || 'ai-model-select');
   if (!provSel || !modelSel || !_aiProviders) return;
-  const prov = provSel.value;
-  const models = _aiProviders[prov]?.models || [];
-  const active = (prov === _aiConfig?.active_provider && _aiConfig?.active_model)
-    || _aiConfig?.providers?.[prov]?.default_model
-    || _aiProviders[prov]?.default_model
-    || models[0];
-  modelSel.innerHTML = models.map(m =>
-    `<option value="${esc(m)}" ${m === active ? 'selected' : ''}>${esc(m)}</option>`
-  ).join('');
+  modelSel.innerHTML = modelOptions(_aiProviders, _aiConfig, provSel.value);
 }
 
 function openAISettings() { openSettingsModal('ai'); }
@@ -256,7 +246,8 @@ document.getElementById('upload-form').addEventListener('submit', async e => {
   try {
     const res = await fetch(API + '/matches/upload', { method: 'POST', body: fd });
     if (!res.ok) { const err = await res.json(); throw new Error(err.detail || 'Upload failed'); }
-    status.classList.remove('text-on-surface-variant'); status.classList.add('text-secondary'); status.textContent = 'Demo processed! Refreshing...';
+    const data = await res.json();
+    status.classList.remove('text-on-surface-variant'); status.classList.add('text-secondary'); status.textContent = data.duplicate ? 'You already have this match.' : 'Demo processed! Refreshing...';
     setTimeout(() => { closeUploadModal(); _overallTrends = null; _overallPerf = null; loadPerformance(); }, 800);
   } catch (err) {
     status.classList.remove('text-on-surface-variant'); status.classList.add('text-error'); status.textContent = err.message;
@@ -335,7 +326,7 @@ async function startBulkUpload() {
       const ok = r.status === 'ok';
       row.className = 'flex items-center gap-2 text-xs p-2 rounded-lg ' + (ok ? 'bg-secondary/10 text-secondary' : 'bg-error/10 text-error');
       const icon = ok ? 'check_circle' : 'error';
-      const detail = ok ? (r.map_name || '') + (r.player_name ? ' — ' + r.player_name : '') : (r.error || 'Failed');
+      const detail = ok ? (r.map_name || '') + (r.player_name ? ' — ' + r.player_name : '') + (r.duplicate ? ' — already imported' : '') : (r.error || 'Failed');
       row.innerHTML = '<span class="material-symbols-outlined text-[16px]">' + icon + '</span><span class="font-medium truncate flex-1">' + r.filename + '</span><span class="text-on-surface-variant/70 text-[10px]">' + detail + '</span>';
       resultsDiv.appendChild(row);
     });
@@ -498,7 +489,7 @@ async function syncProcess() {
       const ok = r.status === 'ok';
       row.className = 'flex items-center gap-2 text-xs p-2 rounded-lg ' + (ok ? 'bg-secondary/10 text-secondary' : 'bg-error/10 text-error');
       const icon = ok ? 'check_circle' : 'error';
-      const detail = ok ? (r.map_name || '') + (r.player_name ? ' — ' + r.player_name : '') : (r.detail || 'Failed');
+      const detail = ok ? (r.map_name || '') + (r.player_name ? ' — ' + r.player_name : '') + (r.duplicate ? ' — already imported' : '') : (r.detail || 'Failed');
       row.innerHTML = '<span class="material-symbols-outlined text-[16px]">' + icon + '</span><span class="font-medium truncate flex-1">' + esc(r.filename) + '</span><span class="text-on-surface-variant/70 text-[10px]">' + detail + '</span>';
       resultsDiv.appendChild(row);
     });
@@ -1234,14 +1225,12 @@ async function obInitAIStep() {
 function obRenderAIProviders() {
   if (!_obAIProviders) return;
   const tabsEl = document.getElementById('ob-ai-provider-tabs');
-  tabsEl.innerHTML = Object.keys(_obAIProviders).map(p => {
+  tabsEl.innerHTML = Object.entries(_obAIProviders).map(([p, entry]) => {
     const isActive = p === _obSelectedProvider;
-    return `<button type="button" data-action="obSelectAIProvider" data-args="${actionArgs(p)}" class="px-3 py-1.5 rounded-full text-[9px] font-bold uppercase tracking-widest transition-all ${isActive ? 'bg-primary text-on-primary-fixed' : 'bg-surface-container-highest text-on-surface-variant hover:bg-white/10'}">${p}</button>`;
+    return `<button type="button" data-action="obSelectAIProvider" data-args="${actionArgs(p)}" class="px-3 py-1.5 rounded-full text-[9px] font-bold uppercase tracking-widest transition-all ${isActive ? 'bg-primary text-on-primary-fixed' : 'bg-surface-container-highest text-on-surface-variant hover:bg-white/10'}">${esc(entry.label || p)}</button>`;
   }).join('');
-  const modelSel = document.getElementById('ob-ai-model');
-  const models = _obAIProviders[_obSelectedProvider] || [];
-  const defaultModel = models.length > 0 ? models[0] : '';
-  modelSel.innerHTML = models.map(m => `<option value="${m}" ${m === defaultModel ? 'selected' : ''}>${m}</option>`).join('');
+  document.getElementById('ob-ai-model').innerHTML =
+    modelOptions(_obAIProviders, null, _obSelectedProvider);
 }
 
 function obSelectAIProvider(provider) {
@@ -1260,7 +1249,7 @@ async function obSaveAIConfig() {
       active_model: model,
       providers: {}
     };
-    body.providers[_obSelectedProvider] = { api_key: key };
+    body.providers[_obSelectedProvider] = { api_key: key, default_model: model };
     await fetch(API + '/ai/config', {
       method: 'PUT', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(body)

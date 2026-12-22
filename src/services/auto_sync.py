@@ -17,6 +17,11 @@ Two rules the code exists to enforce, both learned the hard way:
 
   Never fight the user. Every step goes through the same single job slot, and
   JobBusy simply means "come back shortly".
+
+And one situation that is neither: a sign-in Steam no longer accepts. No amount
+of waiting fixes that, so instead of backing off the loop holds in the "signin"
+phase and the UI asks — sign in again, use another account, or switch off. It is
+still running, and carries on by itself once there is a sign-in that works.
 """
 
 from __future__ import annotations
@@ -36,6 +41,7 @@ MAX_ACTIVITY = 40
 # Waits, in seconds, for the situations that are not the configured interval.
 BUSY_WAIT = 20          # a manual job holds the slot
 PLAYING_WAIT = 120      # someone is in a match
+SIGNIN_WAIT = 15        # held for a sign-in; only local files are re-read
 BACKOFF_BASE = 60       # first retry after a failed step
 BACKOFF_MAX = 1800      # ceiling on the exponential backoff
 
@@ -47,6 +53,7 @@ DEFAULTS: dict[str, Any] = {
     "interval_minutes": 5,       # gap between finished matches; 0 = no gap
     "idle_check_minutes": 30,    # how often to ask Steam for new matches when idle
     "pause_when_playing": True,  # hold off while a tracked account is in CS2
+    "account": None,             # who signs in to fetch; None = any that works
 }
 
 
@@ -65,6 +72,12 @@ class AutoSyncOps:
     outstanding: Callable[[], int]
     run_job: Callable[[str, list[str]], int]
     last_job_error: Callable[[], str | None]
+    # Why nobody can sign in to fetch, or None while somebody can.
+    signin_problem: Callable[[], dict[str, Any] | None]
+    # Accounts whose sign-in has not been confirmed with Steam lately.
+    signin_due: Callable[[], list[str]]
+    # Which accounts Steam would not list matches for last time, in words.
+    history_problem: Callable[[], str | None]
 
 
 def backoff(streak: int) -> float:
@@ -78,13 +91,18 @@ class AutoSync:
         self._ops = ops
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        # Cuts the current wait short: set by request_stop, and by nudge.
+        self._wake = threading.Event()
+        # The sign-in problem already announced, so holding does not fill the
+        # activity feed with one line every few seconds.
+        self._announced: str | None = None
         self._thread: threading.Thread | None = None
         self._state: dict[str, Any] = self._empty_state()
 
     @staticmethod
     def _empty_state() -> dict[str, Any]:
         return {
-            # off|waiting|checking|downloading|importing|paused|blocked|error
+            # off|waiting|checking|downloading|importing|paused|blocked|signin|error
             "phase": "off",
             "detail": "",
             "next_action_at": None,
@@ -168,11 +186,31 @@ class AutoSync:
         if pending:
             return self._import(pending, interval)
 
+        # After the import, which needs nobody signed in; before anything that
+        # would end in a download, which does.
+        problem = self._ops.signin_problem()
+        if problem:
+            return self._hold_for_signin(problem)
+        if self._announced:
+            self._announced = None
+            self._record(failure_streak=0, last_error=None)
+            self.note("Sign-in sorted out, carrying on")
+
         outstanding = self._ops.outstanding()
         if outstanding > 0:
-            return self._download(outstanding, interval)
+            return self._download(cfg, outstanding, interval)
 
         return self._check(cfg)
+
+    def _hold_for_signin(self, problem: dict[str, Any]) -> float:
+        """Wait for the user to decide. Costs a file read, not a Steam logon."""
+        detail = problem["detail"]
+        self.set_phase("signin", detail)
+        self._record(last_error=detail)
+        if self._announced != detail:
+            self._announced = detail
+            self.note(f"Waiting for you: {detail}")
+        return SIGNIN_WAIT
 
     def _import(self, filename: str, interval: float) -> float:
         self.set_phase("importing", filename)
@@ -207,10 +245,13 @@ class AutoSync:
         self.set_phase("waiting", "next match" if ok else "retrying after a failure", wait)
         return wait
 
-    def _download(self, outstanding: int, interval: float) -> float:
+    def _download(self, cfg: dict[str, Any], outstanding: int, interval: float) -> float:
         self.set_phase("downloading", f"1 of {outstanding} outstanding")
+        args = ["fetch.js", "--limit", "1"]
+        if cfg.get("account"):
+            args += ["--resolver", cfg["account"]]
         try:
-            code = self._ops.run_job("download", ["fetch.js", "--limit", "1"])
+            code = self._ops.run_job("download", args)
         except JobBusy as exc:
             self.set_phase("blocked", str(exc), BUSY_WAIT)
             return BUSY_WAIT
@@ -235,6 +276,11 @@ class AutoSync:
             wait = min(interval, 60) or 5
             self.set_phase("waiting", "nothing new from that match", wait)
             return wait
+
+        # A refused sign-in is not a failure to retry, it is a question to ask.
+        signin = self._ops.signin_problem()
+        if signin:
+            return self._hold_for_signin(signin)
 
         problem = self._ops.last_job_error() or f"fetch.js exited {code}"
         with self._lock:
@@ -267,7 +313,8 @@ class AutoSync:
             return 0  # start on it immediately
 
         if code != 0:
-            problem = self._ops.last_job_error() or f"sharecodes.js exited {code}"
+            problem = (self._ops.history_problem() or self._ops.last_job_error()
+                       or f"sharecodes.js exited {code}")
             with self._lock:
                 self._state["failure_streak"] += 1
                 self._state["last_error"] = problem
@@ -276,8 +323,32 @@ class AutoSync:
             self.set_phase("error", problem, wait)
             return wait
 
+        # Nothing to fetch is exactly when a dead sign-in goes unnoticed: the
+        # check above needs none, and the next download may be days away.
+        due = self._ops.signin_due()
+        if due:
+            self.set_phase("checking", "making sure Steam still accepts the sign-in")
+            try:
+                self._ops.run_job("signin", ["check-auth.js", *due])
+            except JobBusy as exc:
+                self.set_phase("blocked", str(exc), BUSY_WAIT)
+                return BUSY_WAIT
+            except FetcherUnavailable as exc:
+                self.set_phase("error", str(exc), BACKOFF_MAX)
+                return BACKOFF_MAX
+            if self._stop.is_set():
+                return 0
+            # Only a refusal matters. Steam being unreachable leaves the
+            # account due, so the next idle check simply asks again.
+            signin = self._ops.signin_problem()
+            if signin:
+                return self._hold_for_signin(signin)
+
         idle = max(1, int(cfg["idle_check_minutes"])) * 60
-        self.set_phase("waiting", "up to date — will check again", idle)
+        # "Up to date" is only true of the accounts that could be asked.
+        problem = self._ops.history_problem()
+        self._record(failure_streak=0, last_error=problem)
+        self.set_phase("waiting", problem or "up to date — will check again", idle)
         return idle
 
     def _record(self, **fields: Any) -> None:
@@ -302,7 +373,8 @@ class AutoSync:
                 wait = backoff(streak)
                 self.set_phase("error", str(exc), wait)
             if wait > 0:
-                self._stop.wait(wait)
+                self._wake.wait(wait)
+                self._wake.clear()
         self.set_phase("off", "")
         self.note("Auto-Sync stopped")
 
@@ -310,6 +382,8 @@ class AutoSync:
         if self._thread and self._thread.is_alive():
             return
         self._stop.clear()
+        self._wake.clear()
+        self._announced = None
         with self._lock:
             self._state["started_at"] = utc_now()
             self._state["failure_streak"] = 0
@@ -319,7 +393,12 @@ class AutoSync:
     def request_stop(self) -> None:
         """Signal the loop to end. The caller stops any child process."""
         self._stop.set()
+        self._wake.set()
         self.set_phase("off", "")
+
+    def nudge(self) -> None:
+        """Look again now rather than when the current wait runs out."""
+        self._wake.set()
 
     def is_running(self) -> bool:
         return bool(self._thread and self._thread.is_alive())

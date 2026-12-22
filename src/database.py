@@ -122,6 +122,17 @@ CREATE TABLE IF NOT EXISTS ai_chats (
     FOREIGN KEY (match_id) REFERENCES matches(match_id)
 );
 
+-- Other files holding a match that is already stored. The same demo reaches
+-- the folder under more than one name: CS2 saves it as match730_..., the
+-- fetcher as pr1maly_.... Remembering the second name is what stops it being
+-- offered as new for ever.
+CREATE TABLE IF NOT EXISTS duplicate_demos (
+    filename TEXT NOT NULL,
+    match_id TEXT NOT NULL,
+    PRIMARY KEY (filename, match_id),
+    FOREIGN KEY (match_id) REFERENCES matches(match_id)
+);
+
 -- Every child table is read by match_id, and none of them had an index, so
 -- each lookup was a full scan. That is cheap on context_tags and brutal on
 -- round_stats, where the replay frames make the table two orders of magnitude
@@ -577,12 +588,14 @@ def get_imported_demo_files(conn: sqlite3.Connection) -> dict[str, dict[str, Any
     """
     cursor = conn.execute(
         """
-        SELECT m.filename, m.date, m.player_steam_id,
+        SELECT f.filename, m.date, m.player_steam_id,
                COUNT(rs.replay_json) AS replay_rounds
-        FROM matches m
+        FROM (SELECT filename, match_id FROM matches
+              UNION SELECT filename, match_id FROM duplicate_demos) f
+        JOIN matches m ON m.match_id = f.match_id
         LEFT JOIN round_stats rs ON rs.match_id = m.match_id
-        WHERE m.filename IS NOT NULL
-        GROUP BY m.filename, m.date, m.player_steam_id
+        WHERE f.filename IS NOT NULL
+        GROUP BY f.filename, m.date, m.player_steam_id
         """
     )
     return {row["filename"]: dict(row) for row in cursor.fetchall()}
@@ -602,6 +615,7 @@ def delete_match(conn: sqlite3.Connection, match_id: str) -> None:
     conn.execute("DELETE FROM match_players WHERE match_id = ?", (match_id,))
     conn.execute("DELETE FROM round_stats WHERE match_id = ?", (match_id,))
     conn.execute("DELETE FROM context_tags WHERE match_id = ?", (match_id,))
+    conn.execute("DELETE FROM duplicate_demos WHERE match_id = ?", (match_id,))
     conn.execute("DELETE FROM matches WHERE match_id = ?", (match_id,))
     conn.commit()
 
@@ -706,13 +720,18 @@ def get_imported_filenames(
 
     Used by the sync scan to work out which files on disk are new.
     """
+    names = (
+        "SELECT filename, player_steam_id FROM matches "
+        "UNION SELECT d.filename, m.player_steam_id "
+        "FROM duplicate_demos d JOIN matches m ON m.match_id = d.match_id"
+    )
     if player_steam_id.strip():
         cursor = conn.execute(
-            "SELECT filename FROM matches WHERE player_steam_id = ?",
+            f"SELECT filename FROM ({names}) WHERE player_steam_id = ?",
             (player_steam_id.strip(),),
         )
     else:
-        cursor = conn.execute("SELECT filename FROM matches")
+        cursor = conn.execute(f"SELECT filename FROM ({names})")
     return {row["filename"] for row in cursor.fetchall() if row["filename"]}
 
 
@@ -730,6 +749,67 @@ def get_enriched_json_for_map(
         (map_name,),
     )
     return [row["enriched_json"] for row in cursor.fetchall()]
+
+
+def _scoreboard(players: list[Any]) -> list[tuple[str, int, int, int]]:
+    return sorted(
+        (str(p["steam_id"]), int(p["kills"]), int(p["deaths"]), int(p["assists"]))
+        for p in players
+    )
+
+
+def find_same_match(
+    conn: sqlite3.Connection, stats: dict[str, Any], steam_id: str
+) -> str | None:
+    """The stored match these stats are of, if it is already there.
+
+    Compared by scoreboard, because the filename says nothing: the same demo
+    arrives under several. Ten players with the same kills, deaths and assists
+    over the same number of rounds on the same map is the same match. The date
+    is left out, as a demo without a sidecar gets today's.
+
+    Only for the same account: two of the user's accounts in one match are two
+    different sets of statistics.
+    """
+    players = stats.get("all_players") or []
+    if not players or stats.get("partial_import"):
+        return None
+    wanted = _scoreboard(players)
+    cursor = conn.execute(
+        "SELECT match_id FROM matches WHERE player_steam_id = ? AND map_name = ? "
+        "AND total_rounds = ? AND kills = ? AND deaths = ? ORDER BY id",
+        (steam_id, stats.get("map_name", "unknown"), stats.get("total_rounds", 0),
+         stats.get("kills", 0), stats.get("deaths", 0)),
+    )
+    for row in cursor.fetchall():
+        stored = conn.execute(
+            "SELECT steam_id, kills, deaths, assists FROM match_players WHERE match_id = ?",
+            (row["match_id"],),
+        ).fetchall()
+        if _scoreboard(stored) == wanted:
+            return str(row["match_id"])
+    return None
+
+
+def add_duplicate_demo(conn: sqlite3.Connection, match_id: str, filename: str) -> None:
+    """Remember that *filename* holds a match already stored under another name."""
+    conn.execute(
+        "INSERT OR IGNORE INTO duplicate_demos (filename, match_id) "
+        "SELECT ?, match_id FROM matches WHERE match_id = ? AND filename IS NOT ?",
+        (filename, match_id, filename),
+    )
+    conn.commit()
+
+
+def move_duplicate_demos(
+    conn: sqlite3.Connection, old_match_id: str, new_match_id: str
+) -> None:
+    """Re-point them when re-analysis replaces a match, as for its chat history."""
+    conn.execute(
+        "UPDATE duplicate_demos SET match_id = ? WHERE match_id = ?",
+        (new_match_id, old_match_id),
+    )
+    conn.commit()
 
 
 def move_chat_history(

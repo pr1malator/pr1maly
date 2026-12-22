@@ -12,6 +12,7 @@ const DATA_DIR = path.join(REPO_ROOT, 'data');
 const ACCOUNTS_FILE = path.join(DATA_DIR, 'accounts.json');
 const SYNC_CONFIG_FILE = path.join(DATA_DIR, 'sync_config.json');
 const TOKENS_FILE = path.join(DATA_DIR, 'steam_tokens.json');
+const AUTH_STATUS_FILE = path.join(DATA_DIR, 'steam_auth_status.json');
 
 // Where CS2 puts demos you download in-game. Used as a last resort so a fresh
 // checkout works without configuration on a default Steam install.
@@ -85,6 +86,7 @@ module.exports = {
   DATA_DIR,
   ACCOUNTS_FILE,
   TOKENS_FILE,
+  AUTH_STATUS_FILE,
   loadAccounts,
   resolveOutputDir,
 };

@@ -11,6 +11,7 @@ from src.api.deps import (
     _AUTH_CODE_RE,
     _FETCHER_DIR,
     _SHARE_CODE_RE,
+    _auto_sync,
     _auto_sync_snapshot,
     _check_cs2_presence,
     _job_snapshot,
@@ -23,6 +24,7 @@ from src.api.deps import (
     _start_steam_job,
     _steam_account_rows,
     _steam_jobs,
+    _steam_signins,
     _stop_auto_sync,
     _utc_now,
     _write_steam_ledger,
@@ -32,6 +34,7 @@ from src.api.schemas import (
     SteamApiKeyIn,
     SteamCodesIn,
     SteamDownloadIn,
+    SteamSigninCheckIn,
     SteamTogglesIn,
 )
 
@@ -103,9 +106,17 @@ def set_steam_api_key(body: SteamApiKeyIn):
 
 @router.put("/api/steam/accounts/{name}")
 def set_steam_account_codes(name: str, body: SteamCodesIn):
-    """Store an account's match-sharing auth code and its starting share code."""
+    """Store an account's match-sharing auth code and its starting share code.
+
+    The auth code may be left out once one is stored: it does not expire, and
+    the share code does.
+    """
     auth_code = body.auth_code.strip()
     share_code = body.share_code.strip()
+
+    ledger = _read_steam_ledger()
+    accounts = ledger.setdefault("accounts", {})
+    auth_code = auth_code or (accounts.get(name) or {}).get("authCode") or ""
 
     if not _AUTH_CODE_RE.fullmatch(auth_code):
         raise HTTPException(
@@ -119,16 +130,16 @@ def set_steam_account_codes(name: str, body: SteamCodesIn):
     if not any(a.get("name") == name for a in _load_accounts()):
         raise HTTPException(status_code=404, detail=f"No account named '{name}'.")
 
-    ledger = _read_steam_ledger()
-    accounts = ledger.setdefault("accounts", {})
     entry = accounts.setdefault(
         name, {"authCode": None, "seedShareCode": None, "cursor": None, "matches": {}}
     )
 
     entry["authCode"] = auth_code
     entry["seedShareCode"] = share_code
-    if not entry.get("cursor"):
-        entry["cursor"] = share_code
+    # Always, not only the first time. This used to keep the old position, so
+    # doing what the error said, entering a new code, changed nothing.
+    entry["cursor"] = share_code
+    entry.pop("walkError", None)
 
     # The seed is itself a real match, so record it as work to do.
     entry.setdefault("matches", {})
@@ -186,6 +197,28 @@ def steam_auth(name: str):
     if not any(a.get("name") == name for a in _load_accounts()):
         raise HTTPException(status_code=404, detail=f"No account named '{name}'.")
     return _start_steam_job("auth", ["auth-qr.js", name])
+
+@router.post("/api/steam/signin/check")
+def steam_signin_check(body: SteamSigninCheckIn | None = None):
+    """Ask Steam whether the stored sign-ins still work.
+
+    A real logon per account, because Steam offers nothing cheaper that tells
+    the truth. It never launches CS2, so it is safe while someone is playing.
+    The verdicts show up as ``signin`` on each account in /api/steam/status.
+    """
+    signins = _steam_signins()
+    name = body.account if body else None
+    if name and name not in signins:
+        raise HTTPException(status_code=404, detail=f"No account named '{name}'.")
+
+    wanted = [name] if name else list(signins)
+    stored = [n for n in wanted if signins[n]["state"] != "missing"]
+    if not stored:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{name} is not signed in." if name else "No account is signed in yet.",
+        )
+    return _start_steam_job("signin", ["check-auth.js", *stored])
 
 @router.post("/api/steam/check")
 def steam_check_for_new():
@@ -257,6 +290,19 @@ def set_auto_sync(body: AutoSyncIn):
         cfg["idle_check_minutes"] = body.idle_check_minutes
     if body.pause_when_playing is not None:
         cfg["pause_when_playing"] = bool(body.pause_when_playing)
+    switched = False
+    if body.account is not None:
+        account = body.account.strip() or None
+        if account:
+            signin = _steam_signins().get(account)
+            if signin is None:
+                raise HTTPException(status_code=404, detail=f"No account named '{account}'.")
+            if signin["state"] == "missing":
+                raise HTTPException(
+                    status_code=400, detail=f"{account} is not signed in to Steam yet."
+                )
+        switched = account != cfg.get("account")
+        cfg["account"] = account
 
     if body.enabled is not None:
         if body.enabled and not cfg["enabled"]:
@@ -267,6 +313,10 @@ def set_auto_sync(body: AutoSyncIn):
 
     if cfg["enabled"]:
         _start_auto_sync()
+        if switched:
+            # Often the answer to "this sign-in stopped working", so act on it
+            # now rather than at the end of whatever wait is running.
+            _auto_sync.nudge()
     else:
         _stop_auto_sync()
 

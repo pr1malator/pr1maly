@@ -97,8 +97,9 @@ function _render(status) {
     command.innerHTML =
       '<div class="text-[9px] uppercase tracking-widest text-on-surface-variant mb-1">To update</div>'
       + '<code class="block text-[10px] font-mono bg-surface-container p-2 rounded-lg text-on-surface">'
-      + (_inDocker() ? 'docker compose pull &amp;&amp; docker compose up -d' : 'git pull &amp;&amp; pip install -r requirements.txt')
-      + '</code>';
+      + (_inDocker() ? 'git pull &amp;&amp; docker compose up -d --build' : 'git pull &amp;&amp; pip install -r requirements.txt')
+      + '</code>'
+      + '<div class="text-[10px] text-on-surface-variant/70 mt-1">Your data is backed up when the new version first starts, before it changes anything.</div>';
   } else {
     result.innerHTML = '<span class="text-secondary">This is the current version.</span>'
       + (status.checked_at ? ' <span class="text-on-surface-variant/70">Checked '

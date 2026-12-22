@@ -1,8 +1,10 @@
 import './theme-actions.js';
+import { loadBackups } from './backups.js';
 import { loadUpdateStatus } from './updates.js';
 import { registerActions, actionArgs } from './actions.js';
 import { API } from './api.js';
 import { esc } from './escape.js';
+import { modelOptions } from './ai-models.js';
 import { hooks } from './hooks.js';
 import { closeSettingsModal, closeUploadModal, loadAccounts, loadFriends } from './accounts.js';
 import { loadReanalyzeList, renderStaleBanner } from '../reanalyze.js';
@@ -32,7 +34,7 @@ function openSettingsModal(tab) {
 document.getElementById('settings-modal').addEventListener('click', e => { if (e.target === e.currentTarget) closeSettingsModal(); });
 
 function switchSettingsTab(tab) {
-  const tabs = ['accounts', 'friends', 'ai', 'reanalyze', 'updates', 'reset'];
+  const tabs = ['accounts', 'friends', 'ai', 'reanalyze', 'backups', 'updates', 'reset'];
   tabs.forEach(t => {
     const btn = document.getElementById('settings-tab-' + t);
     const panel = document.getElementById('settings-' + t + '-panel');
@@ -47,6 +49,7 @@ function switchSettingsTab(tab) {
   });
   if (tab === 'friends') loadFriends();
   if (tab === 'reanalyze') loadReanalyzeList();
+  if (tab === 'backups') loadBackups();
   if (tab === 'updates') loadUpdateStatus();
 }
 
@@ -75,16 +78,18 @@ async function loadAIConfig() {
 function renderAISettings() {
   if (!_aiProviders || !_aiConfig) return;
   const tabsEl = document.getElementById('ai-provider-tabs');
-  tabsEl.innerHTML = Object.keys(_aiProviders).map(p => {
+  tabsEl.innerHTML = Object.entries(_aiProviders).map(([p, entry]) => {
     const isActive = p === _selectedProvider;
-    return `<button data-action="selectAIProvider" data-args="${actionArgs(p)}" class="px-3 py-1.5 rounded-full text-[9px] font-bold uppercase tracking-widest transition-all ${isActive ? 'bg-primary text-on-primary-fixed' : 'bg-surface-container-highest text-on-surface-variant hover:bg-white/10'}">${p}</button>`;
+    const hasKey = _aiConfig.providers?.[p]?.api_key_set;
+    return `<button data-action="selectAIProvider" data-args="${actionArgs(p)}" class="px-3 py-1.5 rounded-full text-[9px] font-bold uppercase tracking-widest transition-all ${isActive ? 'bg-primary text-on-primary-fixed' : 'bg-surface-container-highest text-on-surface-variant hover:bg-white/10'}">${esc(entry.label || p)}${hasKey ? ' ✓' : ''}</button>`;
   }).join('');
   const prov = _aiConfig.providers?.[_selectedProvider] || {};
-  document.getElementById('ai-key-input').value = prov.api_key || '';
-  document.getElementById('ai-key-status').textContent = prov.api_key ? 'Key configured' : 'No key set';
-  const modelSel = document.getElementById('ai-settings-model');
-  const models = _aiProviders[_selectedProvider] || [];
-  modelSel.innerHTML = models.map(m => `<option value="${m}" ${m === _aiConfig.active_model ? 'selected' : ''}>${m}</option>`).join('');
+  // The key never comes back from the server; a blank save keeps the stored one.
+  document.getElementById('ai-key-input').value = '';
+  document.getElementById('ai-key-status').textContent = prov.api_key_set
+    ? 'Key set: ' + (prov.api_key_masked || '••••') : 'No key configured';
+  document.getElementById('ai-settings-model').innerHTML =
+    modelOptions(_aiProviders, _aiConfig, _selectedProvider);
   document.getElementById('ai-system-instructions').value = _aiConfig.system_instructions || '';
 }
 
@@ -96,19 +101,23 @@ function selectAIProvider(provider) {
 async function saveAISettings() {
   const statusEl = document.getElementById('ai-settings-status');
   try {
-    const cfg = { ..._aiConfig };
-    cfg.active_provider = _selectedProvider;
-    cfg.active_model = document.getElementById('ai-settings-model').value;
-    cfg.system_instructions = document.getElementById('ai-system-instructions').value;
-    if (!cfg.providers) cfg.providers = {};
-    if (!cfg.providers[_selectedProvider]) cfg.providers[_selectedProvider] = {};
-    cfg.providers[_selectedProvider].api_key = document.getElementById('ai-key-input').value;
+    const model = document.getElementById('ai-settings-model').value;
+    const key = document.getElementById('ai-key-input').value.trim();
+    // Only what this panel edits: the GET masks the keys, and the PUT answers
+    // {status: ok}, not the config.
+    const cfg = {
+      active_provider: _selectedProvider,
+      active_model: model,
+      system_instructions: document.getElementById('ai-system-instructions').value,
+      providers: { [_selectedProvider]: { default_model: model } },
+    };
+    if (key) cfg.providers[_selectedProvider].api_key = key;
     const res = await fetch(API + '/ai/config', {
       method: 'PUT', headers: {'Content-Type':'application/json'},
       body: JSON.stringify(cfg)
     });
     if (!res.ok) throw new Error('Failed to save');
-    _aiConfig = await res.json();
+    await loadAIConfig();
     statusEl.textContent = 'Saved!'; statusEl.className = 'text-xs text-center mt-3 text-secondary';
     statusEl.classList.remove('hidden');
     setTimeout(() => statusEl.classList.add('hidden'), 2000);
@@ -181,7 +190,7 @@ document.getElementById('upload-form').addEventListener('submit', async e => {
     const res = await fetch(API + '/matches/upload', { method: 'POST', body: fd });
     if (!res.ok) { const err = await res.json(); throw new Error(err.detail || 'Upload failed'); }
     const data = await res.json();
-    status.classList.remove('text-on-surface-variant'); status.classList.add('text-secondary'); status.textContent = 'Demo processed! Refreshing...';
+    status.classList.remove('text-on-surface-variant'); status.classList.add('text-secondary'); status.textContent = data.duplicate ? 'You already have this match.' : 'Demo processed! Refreshing...';
     setTimeout(() => { closeUploadModal(); loadDashboard(); }, 800);
   } catch (err) {
     status.classList.remove('text-on-surface-variant'); status.classList.add('text-error'); status.textContent = err.message;
@@ -257,7 +266,7 @@ async function startBulkUpload() {
       const partial = ok && (r.partial_import || (r.stats && r.stats.partial_import));
       const partialLabel = partial ? ' — PARTIAL IMPORT' : '';
       const detail = ok
-        ? (r.map_name || '') + (r.player_name ? ' — ' + r.player_name : '') + partialLabel
+        ? (r.map_name || '') + (r.player_name ? ' — ' + r.player_name : '') + (r.duplicate ? ' — already imported' : '') + partialLabel
         : (r.error || 'Failed');
       row.innerHTML = '<span class="material-symbols-outlined text-[16px]">' + icon + '</span><span class="font-medium truncate flex-1">' + r.filename + '</span><span class="text-on-surface-variant/70 text-[10px]">' + detail + '</span>';
       resultsDiv.appendChild(row);

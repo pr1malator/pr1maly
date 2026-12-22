@@ -1,7 +1,7 @@
 """
 AI Service — Unified interface for chat completions across providers.
 
-Supports OpenAI, Anthropic, and Google Gemini.
+Supports OpenAI, Anthropic, Google Gemini and Mistral.
 Configuration stored in data/ai_config.json (gitignored).
 """
 
@@ -44,43 +44,63 @@ DEFAULT_CONFIG: dict[str, Any] = {
     ],
 }
 
-# Available providers with their known models
+# Available providers and the models offered for each, best first.
+#
+# Checked against each provider's own model and deprecation pages on 2026-12-22.
+# "tiers" is what the picker prints beside a name. It says roughly what a model
+# costs rather than quoting a price, because prices change without notice.
 PROVIDERS: dict[str, dict[str, Any]] = {
     "openai": {
         "label": "OpenAI",
-        "models": [
-            "gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano",
-            "o4-mini", "o3",
-            "gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano",
-            "gpt-4o", "gpt-4o-mini",
-        ],
-        "default_model": "gpt-5.4-mini",
+        "models": ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
+        "tiers": {
+            "gpt-6.3-astra": "top, expensive",
+            "gpt-6.2-sol": "strong, mid price",
+            "gpt-6.1-terra": "balanced",
+            "gpt-6-luna": "cheapest",
+        },
+        "default_model": "gpt-6.1-terra",
     },
     "anthropic": {
         "label": "Anthropic",
         "models": [
-            "claude-opus-4.6", "claude-opus-4-20250514",
-            "claude-sonnet-4.6", "claude-sonnet-4-20250514",
-            "claude-haiku-4-5-20251015",
-            "claude-3-7-sonnet-20250219",
+            "claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5",
         ],
-        "default_model": "claude-sonnet-4.6",
+        "tiers": {
+            "claude-fable-5-2": "top, expensive",
+            "claude-opus-5-6": "strong, upper price",
+            "claude-sonnet-5-6": "balanced",
+            "claude-haiku-5-5": "cheapest",
+        },
+        "default_model": "claude-sonnet-5-6",
     },
     "google": {
         "label": "Google Gemini",
         "models": [
-            "gemini-3.1-pro-preview", "gemini-3-flash-preview", "gemini-3.1-flash-lite-preview",
-            "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite",
+            "gemini-4-carbon", "gemini-4-neon", "gemini-helium",
+            "gemini-3.8-flash", "gemini-3.5-flash-lite",
         ],
-        "default_model": "gemini-2.5-flash",
+        "tiers": {
+            "gemini-4-carbon": "top, expensive",
+            "gemini-4-neon": "strong, upper price",
+            "gemini-helium": "balanced, free tier",
+            "gemini-3.8-flash": "fast, free tier",
+            "gemini-3.5-flash-lite": "cheapest, free tier",
+        },
+        "default_model": "gemini-helium",
     },
     "mistral": {
         "label": "Mistral AI",
         "models": [
-            "mistral-large-2512", "mistral-medium-2508", "mistral-small-2603",
-            "codestral-2501",
+            "mistral-large-4-0", "mistral-5-flash", "mistral-small-2603", "mistral-5-nano",
         ],
-        "default_model": "mistral-small-2603",
+        "tiers": {
+            "mistral-large-4-0": "top",
+            "mistral-5-flash": "cheap, preview",
+            "mistral-small-2603": "cheap",
+            "mistral-5-nano": "cheapest, preview",
+        },
+        "default_model": "mistral-large-4-0",
     },
 }
 
@@ -377,80 +397,120 @@ async def chat_completion(
         raise ValueError(f"Unknown provider: {provider}")
 
 
+# These models think before they answer, and a long match takes a while.
+_TIMEOUT_SECONDS = 300
+
+# Thinking counts against this limit on Anthropic, so a tight one cuts the
+# answer off, or leaves none at all.
+_ANTHROPIC_MAX_TOKENS = 16_000
+
+
+class AIRequestError(RuntimeError):
+    """The provider refused or failed, in words that can be shown to the user."""
+
+
+async def _post(url: str, headers: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
+    """POST and return the JSON, or raise with the provider's own explanation.
+
+    None of the callers send a temperature. The current OpenAI, Anthropic and
+    Gemini models reject or have dropped it.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS) as client:
+            resp = await client.post(url, headers=headers, json=body)
+    except httpx.TimeoutException as exc:
+        raise AIRequestError("The model took too long to answer. Try again, or a faster one.") from exc
+
+    if resp.is_success:
+        return resp.json()
+
+    try:
+        payload = resp.json()
+        error = payload.get("error", payload)
+        reason = error.get("message") if isinstance(error, dict) else error
+    except (ValueError, AttributeError):
+        reason = None
+    message = f"{reason or resp.reason_phrase} (HTTP {resp.status_code})"
+    if resp.status_code == 404:
+        message += " Pick another model in the AI settings."
+    raise AIRequestError(message)
+
+
+def _answer_text(content: Any) -> str:
+    """The answer in a reply, whether it is a string or a list of blocks.
+
+    A thinking model puts its reasoning in blocks ahead of the text, so the
+    first block is not the answer.
+    """
+    if isinstance(content, list):
+        content = "".join(
+            b.get("text") or "" for b in content
+            if isinstance(b, dict) and b.get("type", "text") == "text" and not b.get("thought")
+        )
+    if not content:
+        raise AIRequestError("The model returned no answer. Try again, or pick another model.")
+    return content
+
+
+async def _chat_completions(
+    url: str, api_key: str, model: str, system_prompt: str, messages: list[dict[str, str]]
+) -> str:
+    """The request shape OpenAI and Mistral share."""
+    data = await _post(
+        url,
+        {"Authorization": f"Bearer {api_key}"},
+        {"model": model, "messages": [{"role": "system", "content": system_prompt}, *messages]},
+    )
+    return _answer_text(data["choices"][0]["message"].get("content"))
+
+
 async def _openai_chat(
     api_key: str, model: str, system_prompt: str, messages: list[dict[str, str]]
 ) -> str:
-    all_messages = [{"role": "system", "content": system_prompt}]
-    all_messages.extend(messages)
-    async with httpx.AsyncClient(timeout=120) as client:
-        resp = await client.post(
-            "https://api.openai.com/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
-            json={"model": model, "messages": all_messages, "temperature": 0.7},
-        )
-        resp.raise_for_status()
-        return resp.json()["choices"][0]["message"]["content"]
+    return await _chat_completions(
+        "https://api.openai.com/v1/chat/completions", api_key, model, system_prompt, messages
+    )
 
 
 async def _anthropic_chat(
     api_key: str, model: str, system_prompt: str, messages: list[dict[str, str]]
 ) -> str:
-    async with httpx.AsyncClient(timeout=120) as client:
-        resp = await client.post(
-            "https://api.anthropic.com/v1/messages",
-            headers={
-                "x-api-key": api_key,
-                "anthropic-version": "2023-06-01",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": model,
-                "max_tokens": 4096,
-                "system": system_prompt,
-                "messages": messages,
-            },
-        )
-        resp.raise_for_status()
-        return resp.json()["content"][0]["text"]
+    data = await _post(
+        "https://api.anthropic.com/v1/messages",
+        {"x-api-key": api_key, "anthropic-version": "2023-06-01"},
+        {
+            "model": model,
+            "max_tokens": _ANTHROPIC_MAX_TOKENS,
+            "system": system_prompt,
+            "messages": messages,
+        },
+    )
+    if data.get("stop_reason") == "refusal":
+        raise AIRequestError("The model declined to answer this. Try another model.")
+    return _answer_text(data.get("content"))
 
 
 async def _google_chat(
     api_key: str, model: str, system_prompt: str, messages: list[dict[str, str]]
 ) -> str:
-    contents = []
-    for msg in messages:
-        role = "user" if msg["role"] == "user" else "model"
-        contents.append({"role": role, "parts": [{"text": msg["content"]}]})
-    async with httpx.AsyncClient(timeout=120) as client:
-        resp = await client.post(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-            params={"key": api_key},
-            headers={"Content-Type": "application/json"},
-            json={
-                "contents": contents,
-                "systemInstruction": {"parts": [{"text": system_prompt}]},
-            },
-        )
-        resp.raise_for_status()
-        return resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+    contents = [
+        {"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["content"]}]}
+        for m in messages
+    ]
+    # The key goes in a header. As a URL parameter it ended up in the error
+    # text shown on the page whenever a request failed.
+    data = await _post(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        {"x-goog-api-key": api_key},
+        {"contents": contents, "systemInstruction": {"parts": [{"text": system_prompt}]}},
+    )
+    candidates = data.get("candidates") or [{}]
+    return _answer_text((candidates[0].get("content") or {}).get("parts"))
 
 
 async def _mistral_chat(
     api_key: str, model: str, system_prompt: str, messages: list[dict[str, str]]
 ) -> str:
-    all_messages = [{"role": "system", "content": system_prompt}]
-    all_messages.extend(messages)
-    async with httpx.AsyncClient(timeout=120) as client:
-        resp = await client.post(
-            "https://api.mistral.ai/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
-            json={"model": model, "messages": all_messages, "temperature": 0.7},
-        )
-        resp.raise_for_status()
-        return resp.json()["choices"][0]["message"]["content"]
+    return await _chat_completions(
+        "https://api.mistral.ai/v1/chat/completions", api_key, model, system_prompt, messages
+    )

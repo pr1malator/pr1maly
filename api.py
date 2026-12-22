@@ -25,6 +25,7 @@ from src.api.deps import _resume_auto_sync
 from src.api.routers import (
     ai,
     analytics,
+    backups,
     imports,
     matches,
     minimap,
@@ -33,7 +34,8 @@ from src.api.routers import (
     storage,
 )
 from src.config.settings import FRONTEND_DIR
-from src.database import writability_problem
+from src.database import _DEFAULT_DB_PATH, writability_problem
+from src.services import backup
 from src.version import APP_VERSION
 
 
@@ -45,6 +47,14 @@ async def _lifespan(_app: FastAPI):
     problem = writability_problem()
     if problem:
         print(f"WARNING: {problem}", flush=True)
+
+    # Before anything opens the database: opening it is what lets a new version
+    # change its schema.
+    saved = backup.before_update(_DEFAULT_DB_PATH)
+    if saved:
+        print(f"New version: your data was backed up first, to {saved['name']}", flush=True)
+    elif backup.update_problem():
+        print(f"WARNING: could not back up before this update. {backup.update_problem()}", flush=True)
 
     # Auto-Sync is meant to survive a restart: if it was left on, a docker
     # restart should not silently stop it.
@@ -124,6 +134,7 @@ app.include_router(analytics.router)
 app.include_router(ai.router)
 app.include_router(steam.router)
 app.include_router(storage.router)
+app.include_router(backups.router)
 app.include_router(minimap.router)
 
 # Python's mimetypes reads the Windows registry, where .js is often registered

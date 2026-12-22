@@ -29,6 +29,8 @@ client = TestClient(api.app)
 # Everything the application writes under data/. A new store added without a
 # line here is caught by test_every_store_the_app_writes_is_covered below.
 CREDENTIALS = ("steam_tokens.json", "steam_sharecodes.json")
+# Holds no secret, but it names the accounts that were signed in.
+SIGNIN_STATUS = "steam_auth_status.json"
 SETTINGS = ("auto_sync.json", "storage_config.json", "sync_config.json",
             "onboarding.json", "accounts.json", "friends.json",
             # Permission to reach the network is a setting, and a reset must
@@ -49,6 +51,9 @@ def data_dir(tmp_path, monkeypatch):
     (tmp_path / "steam_sharecodes.json").write_text(json.dumps({
         "apiKey": "0123456789ABCDEF0123456789ABCDEF",
         "accounts": {"Main": {"authCode": "ABCD-12345-EFGH", "matches": {}}},
+    }), encoding="utf-8")
+    (tmp_path / SIGNIN_STATUS).write_text(json.dumps({
+        "Main": {"state": "ok", "checkedAt": "2026-12-22T12:00:00.000Z"},
     }), encoding="utf-8")
     (tmp_path / "accounts.json").write_text(json.dumps(
         {"accounts": [{"name": "Main", "steam_id": "76561198012345678",
@@ -95,6 +100,11 @@ def test_credentials_are_gone(data_dir, name):
     assert (data_dir / name).exists(), "fixture did not write the file"
     _reset()
     assert not (data_dir / name).exists(), f"{name} survived the reset"
+
+
+def test_the_sign_in_status_is_gone(data_dir):
+    _reset()
+    assert not (data_dir / SIGNIN_STATUS).exists()
 
 
 def test_no_secret_string_survives_anywhere_under_data(data_dir):
@@ -202,7 +212,8 @@ def test_every_store_the_app_writes_is_covered_by_this_test(data_dir):
     The reset is only as complete as the list of things it knows about, and
     the failure mode is a credential quietly outliving it.
     """
-    known = set(CREDENTIALS) | set(SETTINGS) | set(ASSESSMENTS) | {"ai_config.json"}
+    # last_run.json says which build last started: nothing about the user.
+    known = {"last_run.json"} | set(CREDENTIALS) | set(SETTINGS) | set(ASSESSMENTS) | {"ai_config.json", SIGNIN_STATUS}
     _reset()
     # Whatever the app defines a store for must either be gone or accounted for.
     for name in _store_names():
@@ -210,6 +221,24 @@ def test_every_store_the_app_writes_is_covered_by_this_test(data_dir):
             f"{name} is written by the app but this test says nothing about "
             f"whether factory reset clears it"
         )
+
+
+def _reset_with_a_backup(data_dir, body) -> list:
+    folder = data_dir / "backups"
+    folder.mkdir()
+    (folder / "pr1maly-20260101-000000-manual.zip").write_bytes(b"holds a refresh token")
+    (folder / "damaged-20260101-000000.db").write_bytes(b"so might this")
+    assert client.post("/api/factory-reset", json=body).json()["status"] == "ok"
+    return sorted(p.name for p in folder.iterdir())
+
+
+def test_a_reset_nobody_meant_can_be_undone(data_dir):
+    assert len(_reset_with_a_backup(data_dir, None)) == 2
+
+
+def test_backups_go_too_when_asked(data_dir):
+    """They hold the same credentials, so handing a machine on needs this."""
+    assert _reset_with_a_backup(data_dir, {"delete_backups": True}) == []
 
 
 def _store_names() -> set[str]:

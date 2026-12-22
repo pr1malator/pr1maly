@@ -45,10 +45,15 @@ async function getNextShareCode({ apiKey, steamId, authCode, knownCode }) {
   }
 
   if (response.status === 412) {
-    throw new Error(
-      'Steam rejected the known share code (412). The stored code is not a valid ' +
-        'match for this account — re-seed it from the CS2 game-data page.'
+    // Usually not a wrong code but an old one: Steam forgets matches after a
+    // few months, so an account that has not played for that long loses its
+    // place even though the code was right when it was stored.
+    const err = new Error(
+      'Steam no longer accepts the last share code stored for this account (412), ' +
+        'usually because it is a few months old. Enter a recent one under Settings, Steam.'
     );
+    err.staleCode = true;
+    throw err;
   }
 
   if (response.status === 429) {

@@ -1,9 +1,11 @@
 import './theme-actions.js';
+import { loadBackups } from './backups.js';
 import { loadUpdateStatus } from './updates.js';
 import './explain.js';
 import { registerActions, actionArgs } from './actions.js';
 import { API } from './api.js';
 import { esc } from './escape.js';
+import { modelOptions } from './ai-models.js';
 import { hooks } from './hooks.js';
 import { closeSettingsModal, closeUploadModal, loadAccounts, loadFriends } from './accounts.js';
 import { loadSteamStatus, onSettingsTabShown } from './steam-panel.js';
@@ -24,7 +26,7 @@ document.getElementById('settings-modal').addEventListener('click', e => { if (e
 function openAISettings() { openSettingsModal('ai'); }
 
 function switchSettingsTab(tab) {
-  const tabs = ['accounts', 'friends', 'ai', 'steam', 'storage', 'reanalyze', 'updates', 'reset'];
+  const tabs = ['accounts', 'friends', 'ai', 'steam', 'storage', 'reanalyze', 'backups', 'updates', 'reset'];
   tabs.forEach(t => {
     const btn = document.getElementById('settings-tab-' + t);
     const panel = document.getElementById('settings-' + t + '-panel');
@@ -39,6 +41,7 @@ function switchSettingsTab(tab) {
   });
   if (tab === 'friends') loadFriends();
   if (tab === 'reanalyze') loadReanalyzeList();
+  if (tab === 'backups') loadBackups();
   if (tab === 'updates') loadUpdateStatus();
   onSettingsTabShown(tab);
   if (tab === 'steam') loadSteamStatus();
@@ -124,7 +127,7 @@ document.getElementById('upload-form').addEventListener('submit', async e => {
     const res = await fetch(API + '/matches/upload', { method: 'POST', body: fd });
     if (!res.ok) { const err = await res.json(); throw new Error(err.detail || 'Upload failed'); }
     const data = await res.json();
-    status.classList.remove('text-on-surface-variant'); status.classList.add('text-secondary'); status.textContent = 'Demo processed!';
+    status.classList.remove('text-on-surface-variant'); status.classList.add('text-secondary'); status.textContent = data.duplicate ? 'You already have this match. Opening it...' : 'Demo processed!';
     setTimeout(() => { window.location.href = 'match-breakdown.html?id=' + data.match_id; }, 800);
   } catch (err) {
     status.classList.remove('text-on-surface-variant'); status.classList.add('text-error'); status.textContent = err.message;
@@ -197,7 +200,7 @@ async function startBulkUpload() {
       const ok = r.status === 'ok';
       row.className = 'flex items-center gap-2 text-xs p-2 rounded-lg ' + (ok ? 'bg-secondary/10 text-secondary' : 'bg-error/10 text-error');
       const icon = ok ? 'check_circle' : 'error';
-      const detail = ok ? (r.map_name || '') + (r.player_name ? ' — ' + r.player_name : '') : (r.error || 'Failed');
+      const detail = ok ? (r.map_name || '') + (r.player_name ? ' — ' + r.player_name : '') + (r.duplicate ? ' — already imported' : '') : (r.error || 'Failed');
       row.innerHTML = '<span class="material-symbols-outlined text-[16px]">' + icon + '</span><span class="font-medium truncate flex-1">' + r.filename + '</span><span class="text-on-surface-variant/70 text-[10px]">' + detail + '</span>';
       resultsDiv.appendChild(row);
     });
@@ -358,7 +361,7 @@ async function syncProcess() {
       const ok = r.status === 'ok';
       row.className = 'flex items-center gap-2 text-xs p-2 rounded-lg ' + (ok ? 'bg-secondary/10 text-secondary' : 'bg-error/10 text-error');
       const icon = ok ? 'check_circle' : 'error';
-      const detail = ok ? (r.map_name || '') + (r.player_name ? ' — ' + r.player_name : '') : (r.detail || 'Failed');
+      const detail = ok ? (r.map_name || '') + (r.player_name ? ' — ' + r.player_name : '') + (r.duplicate ? ' — already imported' : '') : (r.detail || 'Failed');
       row.innerHTML = '<span class="material-symbols-outlined text-[16px]">' + icon + '</span><span class="font-medium truncate flex-1">' + esc(r.filename) + '</span><span class="text-on-surface-variant/70 text-[10px]">' + detail + '</span>';
       resultsDiv.appendChild(row);
     });
@@ -407,10 +410,8 @@ function renderAISettings() {
     keyStatus.className = 'text-[9px] text-on-surface-variant mt-1';
   }
   // Model select
-  const modelSel = document.getElementById('ai-settings-model');
-  const models = aiProviders[settingsActiveProvider]?.models || [];
-  const currentDefault = provConfig?.default_model || aiProviders[settingsActiveProvider]?.default_model || '';
-  modelSel.innerHTML = models.map(m => `<option value="${m}" ${m === currentDefault ? 'selected' : ''}>${m}</option>`).join('');
+  document.getElementById('ai-settings-model').innerHTML =
+    modelOptions(aiProviders, aiConfig, settingsActiveProvider);
   // System instructions
   document.getElementById('ai-system-instructions').value = aiConfig.system_instructions || '';
   // Prompts
@@ -508,10 +509,7 @@ function updateChatUI() {
   }
 
   // Populate model dropdown
-  const selProv = provSel.value;
-  const models = aiProviders[selProv]?.models || [];
-  const activeModel = aiConfig.active_model || aiProviders[selProv]?.default_model || models[0];
-  modelSel.innerHTML = models.map(m => `<option value="${m}" ${m === activeModel ? 'selected' : ''}>${m}</option>`).join('');
+  modelSel.innerHTML = modelOptions(aiProviders, aiConfig, provSel.value);
 
   subtitle.textContent = currentMatchId ? 'Ready to analyze match' : 'Select a match first';
   dot.classList.remove('bg-outline'); dot.classList.add('bg-secondary');
@@ -526,10 +524,8 @@ function updateChatUI() {
 const providerChanged = () => {
   const prov = document.getElementById('ai-provider-select').value;
   if (!prov || !aiProviders) return;
-  const models = aiProviders[prov]?.models || [];
-  const def = aiConfig?.providers?.[prov]?.default_model || aiProviders[prov]?.default_model || models[0];
-  const sel = document.getElementById('ai-model-select');
-  sel.innerHTML = models.map(m => `<option value="${m}" ${m === def ? 'selected' : ''}>${m}</option>`).join('');
+  document.getElementById('ai-model-select').innerHTML =
+    modelOptions(aiProviders, aiConfig, prov);
 };
 document.getElementById('ai-provider-select').addEventListener('change', providerChanged);
 

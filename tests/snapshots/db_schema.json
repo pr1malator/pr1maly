@@ -81,6 +81,22 @@
         "type": "TEXT"
       }
     ],
+    "duplicate_demos": [
+      {
+        "default": null,
+        "name": "filename",
+        "notnull": 1,
+        "pk": 1,
+        "type": "TEXT"
+      },
+      {
+        "default": null,
+        "name": "match_id",
+        "notnull": 1,
+        "pk": 2,
+        "type": "TEXT"
+      }
+    ],
     "match_players": [
       {
         "default": null,

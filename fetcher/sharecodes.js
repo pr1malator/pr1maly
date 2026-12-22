@@ -88,7 +88,10 @@ function setAccountCodes(name, authCode, shareCode) {
 
   entry.authCode = authCode;
   entry.seedShareCode = shareCode;
-  if (!entry.cursor) entry.cursor = shareCode;
+  // Always, not only the first time: entering a new code is how an account
+  // whose old position Steam has forgotten is brought back.
+  entry.cursor = shareCode;
+  delete entry.walkError;
 
   // The seed is itself a real match — record it so it gets downloaded too.
   ledger.recordMatch(state, account.name, shareCode);
@@ -148,6 +151,26 @@ async function walk(onlyName) {
     throw new Error('No accounts configured yet. See: node sharecodes.js --help');
   }
 
+  // Kept in the ledger, because the exit code is one number for every account
+  // and the app has to be able to say which of them is not being checked.
+  const recordOutcome = (label, err) => {
+    const fresh = ledger.load();
+    const stored = ledger.ensureAccount(fresh, label);
+    if (!err && !stored.walkError) return;
+    if (err) {
+      stored.walkError = {
+        message: err.message,
+        staleCode: Boolean(err.staleCode),
+        at: new Date().toISOString(),
+      };
+    } else {
+      delete stored.walkError;
+    }
+    ledger.save(fresh);
+  };
+  let checked = 0;
+  let failed = 0;
+
   for (const entry of configured) {
     const account = accountsByName.get(entry.label);
     if (!account) {
@@ -174,6 +197,8 @@ async function walk(onlyName) {
         },
       });
 
+      checked += 1;
+      recordOutcome(entry.label, null);
       console.log(`${found} new match(es).`);
       if (result.stoppedEarly) {
         console.log(
@@ -181,8 +206,16 @@ async function walk(onlyName) {
         );
       }
     } catch (err) {
+      failed += 1;
+      recordOutcome(entry.label, err);
       console.log(`FAILED\n  ${err.message}`);
     }
+  }
+
+  // One account failing must not hold up the others. All of them failing is
+  // not "no new matches", which is what exit 0 would say.
+  if (failed && !checked) {
+    throw new Error('No account could be checked for new matches.');
   }
 
   console.log('\nRun "npm start" to download demos for anything still pending.');

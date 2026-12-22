@@ -401,6 +401,7 @@
       <button id="settings-tab-friends" data-action="switchSettingsTab" data-args='["friends"]' class="w-full text-left whitespace-nowrap px-4 py-2 rounded-lg text-[10px] font-bold uppercase tracking-widest transition-all bg-surface-container-highest text-on-surface-variant hover:bg-white/10">Friends</button>
       <button id="settings-tab-ai" data-action="switchSettingsTab" data-args='["ai"]' class="w-full text-left whitespace-nowrap px-4 py-2 rounded-lg text-[10px] font-bold uppercase tracking-widest transition-all bg-surface-container-highest text-on-surface-variant hover:bg-white/10">AI Config</button>
       <button id="settings-tab-reanalyze" data-action="switchSettingsTab" data-args='["reanalyze"]' class="w-full text-left whitespace-nowrap px-4 py-2 rounded-lg text-[10px] font-bold uppercase tracking-widest transition-all bg-surface-container-highest text-on-surface-variant hover:bg-white/10">Re-analyze</button>
+      <button id="settings-tab-backups" data-action="switchSettingsTab" data-args='["backups"]' class="w-full text-left whitespace-nowrap px-4 py-2 rounded-lg text-[10px] font-bold uppercase tracking-widest transition-all bg-surface-container-highest text-on-surface-variant hover:bg-white/10">Backups</button>
       <button id="settings-tab-updates" data-action="switchSettingsTab" data-args='["updates"]' class="w-full text-left whitespace-nowrap px-4 py-2 rounded-lg text-[10px] font-bold uppercase tracking-widest transition-all bg-surface-container-highest text-on-surface-variant hover:bg-white/10">Updates</button>
       <button id="settings-tab-reset" data-action="switchSettingsTab" data-args='["reset"]' class="w-full text-left whitespace-nowrap px-4 py-2 rounded-lg text-[10px] font-bold uppercase tracking-widest transition-all bg-surface-container-highest text-on-surface-variant hover:bg-white/10">Reset</button>
     </nav>
@@ -462,13 +463,14 @@
     </div>
     <!-- Factory Reset Tab -->
     <div id="settings-reanalyze-panel" class="hidden"></div>
+    <div id="settings-backups-panel" class="hidden"></div>
     <div id="settings-updates-panel" class="hidden"></div>
     <div id="settings-reset-panel" class="hidden">
       <div class="text-center mb-6">
         <span class="material-symbols-outlined text-4xl text-error mb-3 block">warning</span>
         <h3 class="font-headline text-sm font-bold uppercase tracking-widest mb-2">Factory Reset</h3>
         <p class="text-xs text-on-surface-variant leading-relaxed max-w-sm mx-auto">
-          This will permanently delete <span class="text-error font-bold">all match data</span>, accounts, friends, AI roles, and settings. The application will return to a fresh-install state.
+          This will delete <span class="text-error font-bold">all match data</span>, accounts, friends, AI roles, and settings. The application will return to a fresh-install state.
         </p>
       </div>
       <div class="p-4 rounded-xl bg-error/5 border border-error/20 mb-6">
@@ -483,7 +485,13 @@
       <div class="space-y-3">
         <label class="flex items-center gap-3 cursor-pointer select-none">
           <input type="checkbox" id="reset-confirm-check" class="w-4 h-4 rounded bg-surface-container-highest border-white/20 text-error focus:ring-error/30 focus:ring-offset-0" data-action="syncFactoryResetButton" data-event="change">
-          <span class="text-xs text-on-surface-variant">I understand this cannot be undone</span>
+          <span class="text-xs text-on-surface-variant">I understand this deletes everything listed above</span>
+        </label>
+        <label class="flex items-start gap-3 cursor-pointer select-none">
+          <input type="checkbox" id="reset-backups-check" class="mt-0.5 w-4 h-4 rounded bg-surface-container-highest border-white/20 text-error focus:ring-error/30 focus:ring-offset-0">
+          <span class="text-xs text-on-surface-variant">Delete my backups too
+            <span class="block text-[10px] text-on-surface-variant/70 mt-0.5">Without this, a backup can bring everything back. Tick it before handing this machine on: backups contain your Steam sign-ins and API keys.</span>
+          </span>
         </label>
         <button id="reset-btn" disabled data-action="doFactoryReset" class="w-full bg-gradient-to-r from-error to-error-dim py-3 rounded-full font-headline text-xs font-bold uppercase tracking-widest text-on-error shadow-[0_0_15px_rgba(255,100,100,0.3)] hover:scale-[1.02] transition-transform disabled:opacity-30 disabled:pointer-events-none">
           Reset Everything
@@ -500,6 +508,6 @@
 <div class="absolute top-[-10%] right-[-10%] w-[50%] h-[50%] rounded-full bg-primary/5 blur-[120px]"></div>
 <div class="absolute bottom-[-10%] left-[-10%] w-[40%] h-[40%] rounded-full bg-secondary/5 blur-[100px]"></div>
 </div>
-<script type="module" src="js/performance.js?v=2"></script>
+<script type="module" src="js/performance.js?v=3"></script>
 
 </body></html>

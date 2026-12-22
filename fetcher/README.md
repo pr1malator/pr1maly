@@ -58,8 +58,12 @@ a password prompt, which is why it is safe to expose in the UI.
 ```bash
 npm run auth -- pr1me --qr      # same QR flow, drawn in the terminal
 npm run auth -- pr1me           # password + Steam Guard
-npm run status                  # see who is authenticated
+npm run status                  # see who has a stored token
+npm run check-auth              # ask Steam whether those tokens still work
 ```
+
+`status` only reads the file. `check-auth` logs on to Steam with each token, the
+way a download does but without launching CS2, and exits 1 if any was refused.
 
 QR is easier either way: no username, no password, and it can't fail on a name
 mismatch. The password flow is terminal-only on purpose — a Steam password has
@@ -107,6 +111,8 @@ node sharecodes.js --set pr1me \
 That's browser login, not a client session, so it never conflicts with a
 running Steam. The auth code doesn't expire unless you regenerate it. The share
 code is only a starting point — the ledger walks forward from there on its own.
+Steam does forget old ones, so an account that has not played for a few months
+needs a new starting point.
 
 Repeat per account, then:
 
@@ -295,7 +301,7 @@ node auth.js --forget pr1me      # drop one stored token locally
 | `stored token is no longer valid` | Token expired or revoked. Re-run `npm run auth -- <account>`. |
 | `InvalidPassword` during auth | Usually the wrong *login name*, not the password. Use `--qr` or `--login`. |
 | `Steam rejected the request (403)` | Bad API key, or the auth code doesn't match that account's Steam ID. |
-| `Steam rejected the known share code (412)` | Stored share code isn't valid for that account. Re-seed with `--set`. |
+| `Steam no longer accepts the last share code (412)` | Usually it is just old: Steam forgets matches after a few months. Enter a recent one with `--set`, or under Settings → Steam. |
 | `Rate limited by Steam (429)` | Wait a few minutes. |
 | `interrupted, retry 1/2...` | The CDN dropped the connection mid-download. Retried automatically with a growing pause; usually succeeds on the next attempt. |
 | `FAILED (terminated)` | All retries were interrupted. The match stays pending and is retried on the next run. |

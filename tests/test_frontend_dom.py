@@ -217,3 +217,114 @@ def test_the_explanation_admits_a_hand_set_grade(explanation):
     text = explanation["text"]
     assert "Hand-set" in text
     assert "not percentiles of a player population" in text
+
+
+# ---------------------------------------------------------------------------
+# A sign-in Steam has refused
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module", params=["breakdown.html", "match-breakdown.html"])
+def signin_prompt(request, tmp_path_factory) -> dict:
+    """The page as it looks when Auto-Sync's account can no longer sign in."""
+    if not shutil.which("node") or not (_DOMTEST / "node_modules" / "jsdom").is_dir():
+        pytest.skip("needs Node and tools/domtest dependencies")
+
+    def account(name, state, detail=""):
+        return {
+            "name": name, "steam_id": name, "authenticated": True, "configured": True,
+            "signin": {"state": state, "detail": detail,
+                       "checked_at": "2026-12-22T12:00:00+00:00", "expires_at": None},
+            "walk_enabled": True, "download_enabled": True, "outstanding": 1,
+            "total": 1, "pending": 1, "downloaded": 0, "expired": 0, "failed": 0,
+        }
+
+    auto_sync = {
+        "phase": "signin", "detail": "Main has to sign in to Steam again.", "enabled": True,
+        "config": {"interval_minutes": 5, "account": "Main"},
+        "signin": {
+            "problem": {"reason": "invalid", "accounts": ["Main"], "alternatives": ["Alt"],
+                        "detail": "Main has to sign in to Steam again."},
+            "accounts": [{"name": "Main", "state": "invalid"}, {"name": "Alt", "state": "ok"}],
+        },
+    }
+    fixtures = tmp_path_factory.mktemp("signin") / "api.json"
+    fixtures.write_text(json.dumps({
+        "/api/steam/auto-sync": auto_sync,
+        "/api/steam/status": {
+            "available": True, "node_installed": True, "deps_installed": True,
+            "fetcher_present": True, "api_key_set": True, "pending_total": 1, "job": {},
+            "accounts": [account("Main", "invalid", "Steam refused the sign-in."),
+                         account("Alt", "ok")],
+            "auto_sync": auto_sync,
+        },
+    }), encoding="utf-8")
+
+    result = subprocess.run(
+        ["node", "signin.mjs", request.param],
+        cwd=_DOMTEST, capture_output=True, text=True, encoding="utf-8", timeout=120,
+        env={**os.environ, "DOMTEST_API_FIXTURES": str(fixtures)}, check=False,
+    )
+    assert result.returncode == 0, f"the sign-in harness failed:\n{result.stderr[-3000:]}"
+    return json.loads(result.stdout)
+
+
+def test_a_refused_sign_in_offers_every_way_out(signin_prompt):
+    assert signin_prompt["errors"] == []
+    assert signin_prompt["shown"]
+    assert "Main has to sign in" in signin_prompt["text"]
+    assert [label for label, _ in signin_prompt["buttons"]] == [
+        "Sign in as Main", "Use Alt instead", "Turn Auto-Sync off",
+    ]
+    assert signin_prompt["selected"] == "Main"
+
+
+def test_a_refused_account_is_not_listed_as_signed_in(signin_prompt):
+    assert "signed out by Steam" in signin_prompt["account_rows"]
+    assert "Steam refused the sign-in." in signin_prompt["account_rows"]
+
+
+def test_switching_account_sends_the_one_that_was_pressed(signin_prompt):
+    (url, body), = signin_prompt["sent"]
+    assert url.endswith("/api/steam/auto-sync")
+    assert body == {"account": "Alt"}
+
+
+@pytest.mark.parametrize("page", ["breakdown.html", "match-breakdown.html", "performance.html"])
+def test_a_saved_model_that_is_no_longer_listed_is_not_swapped(page, tmp_path):
+    """The picker showed its first entry instead, and saving then made it so.
+
+    The first entry is the most expensive model. The Trends page listed no
+    models at all.
+    """
+    from src.ai_service import PROVIDERS
+
+    if not shutil.which("node") or not (_DOMTEST / "node_modules" / "jsdom").is_dir():
+        pytest.skip("needs Node and tools/domtest dependencies")
+    fixtures = tmp_path / "api.json"
+    fixtures.write_text(json.dumps({
+        "/api/ai/providers": PROVIDERS,
+        "/api/ai/config": {
+            "active_provider": "openai", "active_model": "gpt-5.4-mini",
+            "system_instructions": "", "prompts": [],
+            "providers": {"openai": {"api_key_set": True, "api_key_masked": "sk-****",
+                                     "default_model": "gpt-5.4-mini"}},
+        },
+    }), encoding="utf-8")
+    done = subprocess.run(
+        ["node", "models.mjs", page],
+        cwd=_DOMTEST, capture_output=True, text=True, encoding="utf-8", timeout=120,
+        env={**os.environ, "DOMTEST_API_FIXTURES": str(fixtures)}, check=False,
+    )
+    assert done.returncode == 0, done.stderr[-3000:]
+    result = json.loads(done.stdout)
+
+    assert result["errors"] == []
+    assert result["active"]["selected"] == "gpt-5.4-mini"
+    assert "gpt-5.4-mini (older model)" in result["active"]["options"]
+    assert "gpt-6-luna (cheapest)" in result["active"]["options"]
+    (sent,) = result["sent"]
+    assert sent["active_model"] == "gpt-5.4-mini"
+    assert "api_key" not in sent["providers"]["openai"]
+    # Another provider starts on its own default, not on its first model.
+    assert result["other"]["selected"] == PROVIDERS["anthropic"]["default_model"]

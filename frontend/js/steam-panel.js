@@ -83,6 +83,8 @@ function renderSteamStatus(s) {
     // Tracking is setup: it decides whether an account's history is recorded at
     // all. Whether its demos get downloaded is a property of a fetch run, so
     // that toggle lives in the Download step rather than here.
+    const signInButton = label =>
+      '<button data-action="startSteamAuth" data-args="' + actionArgs(a.name) + '" class="px-2 py-1 rounded-md bg-primary/20 text-primary hover:bg-primary/30 transition-colors uppercase tracking-widest">' + label + '</button>';
     const toggle = (stage, on, label) =>
       '<label class="flex items-center gap-1 cursor-pointer normal-case tracking-normal">' +
       '<input type="checkbox" class="accent-secondary"' + (on ? ' checked' : '') +
@@ -93,16 +95,22 @@ function renderSteamStatus(s) {
       '<div class="flex items-center justify-between gap-2 mb-1">' +
       '<span class="text-xs font-bold">' + steamEsc(a.name) + '</span>' +
       '<div class="flex items-center gap-3 text-[9px] font-bold uppercase tracking-widest">' +
-      (a.authenticated
-        ? '<span class="text-secondary">signed in</span>'
-        : '<button data-action="startSteamAuth" data-args="' + actionArgs(a.name) + '" class="px-2 py-1 rounded-md bg-primary/20 text-primary hover:bg-primary/30 transition-colors uppercase tracking-widest">sign in</button>') +
-      badge(a.configured, 'codes set', 'no codes') + '</div></div>' +
+      signinBadge(a, signInButton) +
+      (a.walk_error && a.walk_error.staleCode
+        ? '<span class="text-error">share code too old</span>'
+        : badge(a.configured, 'codes set', 'no codes')) + '</div></div>' +
       '<div class="flex items-center justify-between gap-3 text-[9px] text-on-surface-variant">' +
       '<div class="flex items-center gap-3">' +
       toggle('walk', a.walk_enabled !== false, 'track') +
-      '</div>' + counts + '</div></div>';
+      '</div>' + counts + '</div>' +
+      (a.signin && a.signin.state === 'invalid' && a.signin.detail
+        ? '<p class="text-[9px] text-error mt-1 leading-relaxed">' + steamEsc(a.signin.detail) + '</p>' : '') +
+      (a.walk_error
+        ? '<p class="text-[9px] text-error mt-1 leading-relaxed">New matches are not being found. ' + steamEsc(a.walk_error.message) + '</p>' : '') +
+      '</div>';
   }).join('');
 
+  renderSteamSigninCheck(s);
   renderSteamApiKeyStatus(s);
 
   const sel = document.getElementById('steam-code-account');
@@ -135,6 +143,66 @@ function renderSteamStatus(s) {
   if (running && !_steamPoll) startSteamPolling();
   renderAutoSync(s.auto_sync);
   renderSteamSetupGate(s);
+}
+
+// A stored token is not the same as a sign-in Steam accepts, so the badge says
+// which of the two is actually known.
+const SIGNIN_WARN_DAYS = 14;
+
+function signinBadge(a, signInButton) {
+  const signin = a.signin || { state: a.authenticated ? 'unchecked' : 'missing' };
+  if (signin.state === 'missing') return signInButton('sign in');
+  if (signin.state === 'invalid') {
+    return '<span class="text-error">signed out by Steam</span>' + signInButton('sign in again');
+  }
+
+  const days = signin.expires_at
+    ? Math.floor((new Date(signin.expires_at) - new Date()) / 86400000) : null;
+  if (days !== null && days < SIGNIN_WARN_DAYS) {
+    return '<span class="text-tertiary">sign-in ends in ' + days + 'd</span>' + signInButton('renew');
+  }
+  if (signin.state === 'unchecked') {
+    return '<span class="text-on-surface-variant" title="Not confirmed with Steam in the last day">signed in, not checked</span>';
+  }
+  return '<span class="text-secondary" title="Steam accepted this sign-in on '
+    + steamEsc(new Date(signin.checked_at).toLocaleString()) + '">signed in</span>';
+}
+
+function renderSteamSigninCheck(s) {
+  const btn = document.getElementById('steam-signin-check-btn');
+  const status = document.getElementById('steam-signin-status');
+  const job = s.job || {};
+  btn.disabled = !!job.running || !s.available || !s.accounts.some(a => a.authenticated);
+
+  // Exit codes are check-auth.js's: 1 is a refusal, 2 is no answer.
+  let text = '', tone = 'text-on-surface-variant';
+  if (job.type === 'signin') {
+    if (job.running) text = 'Asking Steam...';
+    else if (job.exit_code === 0) { text = 'Steam accepts the sign-in.'; tone = 'text-secondary'; }
+    else if (job.exit_code === 1) { text = 'Steam refused a sign-in. Sign in again above.'; tone = 'text-error'; }
+    else if (!job.cancelled) { text = 'Could not get an answer from Steam. Try again later.'; tone = 'text-error'; }
+  }
+  status.textContent = text;
+  status.className = 'text-[9px] leading-relaxed ' + tone;
+}
+
+async function checkSteamSignins() {
+  const status = document.getElementById('steam-signin-status');
+  document.getElementById('steam-signin-check-btn').disabled = true;
+  status.textContent = 'Asking Steam...';
+  status.className = 'text-[9px] leading-relaxed text-on-surface-variant';
+  try {
+    const res = await fetch(STEAM_API + '/steam/signin/check', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+    });
+    if (!res.ok) throw new Error((await res.json()).detail);
+    renderSteamJob(await res.json());
+    startSteamPolling();
+  } catch (err) {
+    status.textContent = err.message;
+    status.className = 'text-[9px] leading-relaxed text-error';
+    document.getElementById('steam-signin-check-btn').disabled = false;
+  }
 }
 
 // "API key stored." on its own is not much use with several accounts: the key
@@ -424,6 +492,8 @@ function renderSteamJob(job) {
   document.getElementById('steam-job-label').textContent =
     job.type === 'check' ? 'Checking for new matches'
       : job.type === 'auth' ? 'Signing in to Steam'
+      : job.type === 'signin' ? 'Checking the Steam sign-in'
+      : job.type === 'restore' ? 'Restoring a backup'
       : 'Downloading demos';
   if (job.type === 'auth') applySteamAuthEvents(job);
 
@@ -480,20 +550,26 @@ document.getElementById('auto-sync-modal').addEventListener('click', e => {
 // Setup moved to Settings, so both action modals have to say when it is
 // missing — otherwise their buttons just sit there doing nothing.
 function renderSteamSetupGate(s) {
+  const signedIn = (s.accounts || []).filter(a => a.authenticated);
+  const refused = signedIn.length > 0 && signedIn.every(a => a.signin && a.signin.state === 'invalid');
   const ready = s.available && s.api_key_set && (s.accounts || []).some(a => a.configured && a.authenticated);
   let why = '';
   if (!s.fetcher_present) why = 'The fetcher is not installed, so demos cannot be downloaded from Valve.';
   else if (!s.available) why = 'The Steam fetcher is not ready yet.';
   else if (!s.api_key_set) why = 'No Steam Web API key yet. Add one in Settings to look up your matches.';
   else if (!(s.accounts || []).some(a => a.authenticated)) why = 'No account is signed in to Steam yet.';
-  else why = 'No account has its match-sharing codes set yet.';
+  else if (!ready) why = 'No account has its match-sharing codes set yet.';
+  else why = 'Steam no longer accepts the sign-in for ' + signedIn.map(a => a.name).join(', ')
+    + ', so nothing can be downloaded until you sign in again.';
 
   [['steam-needs-setup', 'steam-needs-setup-text'],
    ['auto-sync-needs-setup', 'auto-sync-needs-setup-text']].forEach(([wrapId, textId]) => {
     const wrap = document.getElementById(wrapId);
     if (!wrap) return;
-    wrap.classList.toggle('hidden', ready);
-    if (!ready) document.getElementById(textId).textContent = why + ' Setup lives in Settings → Steam.';
+    // Auto-Sync asks about a refused sign-in itself, with more ways out.
+    const show = !ready || (refused && wrapId === 'steam-needs-setup');
+    wrap.classList.toggle('hidden', !show);
+    if (show) document.getElementById(textId).textContent = why + ' Setup lives in Settings → Steam.';
   });
   return ready;
 }
@@ -507,7 +583,8 @@ function renderAutoSyncDot(state) {
   dot.classList.toggle('hidden', !on);
   if (!on) return;
   // Amber while it is held back, so "paused" does not read as "working".
-  const held = state.phase === 'paused' || state.phase === 'error' || state.phase === 'blocked';
+  const held = state.phase === 'paused' || state.phase === 'error' || state.phase === 'blocked'
+    || state.phase === 'signin';
   dot.classList.toggle('bg-tertiary', !held);
   dot.classList.toggle('bg-error', held);
   dot.title = 'Auto-Sync: ' + (state.detail || state.phase);
@@ -544,6 +621,7 @@ const AUTO_PHASES = {
   importing:   { label: 'analysing',    cls: 'text-primary' },
   paused:      { label: 'paused',       cls: 'text-tertiary' },
   blocked:     { label: 'waiting',      cls: 'text-on-surface-variant' },
+  signin:      { label: 'needs you',    cls: 'text-error' },
   error:       { label: 'problem',      cls: 'text-error' }
 };
 
@@ -569,6 +647,8 @@ function renderAutoSync(state) {
       : 'Off';
     hint.className = 'text-[9px] ' + (on ? 'text-tertiary' : 'text-on-surface-variant');
   }
+
+  renderAutoSyncSignin(state);
 
   // Don't fight the user mid-edit.
   if (!_autoSyncSaving && document.activeElement !== document.getElementById('auto-sync-interval')) {
@@ -628,6 +708,74 @@ function renderAutoSync(state) {
     + '<span class="text-on-surface-variant/40">' + steamEsc(autoClock(a.at)) + '</span> '
     + steamEsc(a.text) + '</p>'
   ).join('');
+}
+
+// Everything that depends on whether Auto-Sync can still sign in: the question
+// when it cannot, and the choice of account.
+let _autoSyncSigninKey = null;
+
+function renderAutoSyncSignin(state) {
+  const signin = state.signin || { problem: null, accounts: [] };
+  const chosen = (state.config || {}).account || '';
+  const known = signin.accounts.filter(a => a.state !== 'missing' || a.name === chosen);
+
+  // Rebuilt only when something changed. This runs every few seconds, and
+  // replacing a button or an open dropdown under the pointer loses the click.
+  const key = JSON.stringify([signin, chosen, !!state.enabled]);
+  if (key === _autoSyncSigninKey) return;
+  _autoSyncSigninKey = key;
+
+  // Never having signed in at all is setup, and the setup notice covers it.
+  const problem = signin.problem;
+  const ask = problem && (problem.reason === 'invalid' || chosen);
+  document.getElementById('auto-sync-signin').classList.toggle('hidden', !ask);
+  document.getElementById('auto-sync-signin-error').textContent = '';
+  if (ask) {
+    document.getElementById('auto-sync-signin-text').textContent = problem.detail
+      + (state.enabled ? ' Auto-Sync is waiting for you and carries on by itself once this is sorted out.' : '');
+    const shape = 'px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-widest transition-colors ';
+    document.getElementById('auto-sync-signin-actions').innerHTML =
+      problem.accounts.map(name =>
+        '<button data-action="closeAutoSyncModal openSettingsModal switchSettingsTab startSteamAuth" data-args="'
+        + actionArgs([], [], ['steam'], [name]) + '" class="' + shape
+        + 'bg-primary/20 text-primary hover:bg-primary/30">Sign in as ' + steamEsc(name) + '</button>').join('')
+      + problem.alternatives.map(name =>
+        '<button data-action="switchAutoSyncAccount" data-args="' + actionArgs(name) + '" class="' + shape
+        + 'bg-secondary/20 text-secondary hover:bg-secondary/30">Use ' + steamEsc(name) + ' instead</button>').join('')
+      + (state.enabled
+        ? '<button data-action="toggleAutoSync" class="' + shape
+          + 'bg-surface-container-highest text-on-surface-variant hover:text-error">Turn Auto-Sync off</button>' : '');
+  }
+
+  const select = document.getElementById('auto-sync-account');
+  select.innerHTML = '<option value="">Any account that works</option>' + known.map(a =>
+    '<option value="' + steamEsc(a.name) + '">' + steamEsc(a.name)
+    + (a.state === 'invalid' ? ' (sign in again)' : a.state === 'missing' ? ' (not signed in)' : '') + '</option>'
+  ).join('');
+  select.value = chosen;
+
+  // With "any", another account takes over silently. Still worth saying.
+  const refused = signin.accounts.filter(a => a.state === 'invalid').map(a => a.name);
+  document.getElementById('auto-sync-account-note').textContent = !ask && refused.length
+    ? 'Steam no longer accepts the sign-in for ' + refused.join(', ') + '. Renew it in Settings, under Steam.'
+    : '';
+}
+
+async function switchAutoSyncAccount(name) {
+  const error = document.getElementById('auto-sync-signin-error');
+  const note = document.getElementById('auto-sync-account-note');
+  try {
+    renderAutoSync(await putAutoSync({ account: name }));
+  } catch (err) {
+    // The prompt may be hidden, so say it in whichever place is on screen.
+    const prompt = document.getElementById('auto-sync-signin');
+    (prompt.classList.contains('hidden') ? note : error).textContent = err.message;
+    _autoSyncSigninKey = null;  // put the dropdown back on the next poll
+  }
+}
+
+function saveAutoSyncAccount() {
+  return switchAutoSyncAccount(document.getElementById('auto-sync-account').value);
 }
 
 // The job slot is shared with Manual Fetch, so its output is mirrored here
@@ -910,6 +1058,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 /* What this file offers the markup. See js/actions.js. */
 registerActions({
   cancelSteamJob,
+  checkSteamSignins,
   closeAutoSyncModal,
   closeSteamModal,
   hideSteamQr,
@@ -918,12 +1067,14 @@ registerActions({
   previewStorage,
   runSteamJob,
   runStorageCleanup,
+  saveAutoSyncAccount,
   saveAutoSyncSettings,
   saveSteamApiKey,
   saveSteamCodes,
   saveStorageConfig,
   setSteamToggle,
   startSteamAuth,
+  switchAutoSyncAccount,
   toggleAutoSync,
   updateDownloadButton,
 });

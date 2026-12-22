@@ -57,7 +57,7 @@ class SteamApiKeyIn(BaseModel):
     account: str | None = None
 
 class SteamCodesIn(BaseModel):
-    auth_code: str
+    auth_code: str = ""  # empty keeps the stored one
     share_code: str
 
 class SteamTogglesIn(BaseModel):
@@ -72,12 +72,22 @@ class AutoSyncIn(BaseModel):
     interval_minutes: int | None = None
     idle_check_minutes: int | None = None
     pause_when_playing: bool | None = None
+    # Who signs in to fetch. An empty string goes back to "any that works";
+    # None, as everywhere here, means "leave it alone".
+    account: str | None = None
+
+class SteamSigninCheckIn(BaseModel):
+    account: str | None = None
 
 
 class UpdateConfig(BaseModel):
     """Whether the app may ask the project's site for the current version."""
 
     enabled: bool
+
+
+class FactoryReset(BaseModel):
+    delete_backups: bool = False
 
 
 class UpdateStatusResponse(BaseModel):

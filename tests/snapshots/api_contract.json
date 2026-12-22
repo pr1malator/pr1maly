@@ -32,6 +32,7 @@
     },
     "AutoSyncIn": {
       "properties": [
+        "account",
         "enabled",
         "idle_check_minutes",
         "interval_minutes",
@@ -107,6 +108,12 @@
         "steam_id"
       ]
     },
+    "FactoryReset": {
+      "properties": [
+        "delete_backups"
+      ],
+      "required": []
+    },
     "FriendCreate": {
       "properties": [
         "name",
@@ -145,13 +152,18 @@
         "share_code"
       ],
       "required": [
-        "auth_code",
         "share_code"
       ]
     },
     "SteamDownloadIn": {
       "properties": [
         "limit"
+      ],
+      "required": []
+    },
+    "SteamSigninCheckIn": {
+      "properties": [
+        "account"
       ],
       "required": []
     },
@@ -215,6 +227,18 @@
       "body_required": false,
       "params": [
         "path:steam_id!"
+      ],
+      "responses": {
+        "200": null,
+        "422": "HTTPValidationError"
+      }
+    },
+    "DELETE /api/backups/{name}": {
+      "body_content": [],
+      "body_model": null,
+      "body_required": false,
+      "params": [
+        "path:name!"
       ],
       "responses": {
         "200": null,
@@ -285,6 +309,15 @@
       }
     },
     "GET /api/analyzer/version": {
+      "body_content": [],
+      "body_model": null,
+      "body_required": false,
+      "params": [],
+      "responses": {
+        "200": null
+      }
+    },
+    "GET /api/backups": {
       "body_content": [],
       "body_model": null,
       "body_required": false,
@@ -575,13 +608,37 @@
         "422": "HTTPValidationError"
       }
     },
-    "POST /api/factory-reset": {
+    "POST /api/backups": {
       "body_content": [],
       "body_model": null,
       "body_required": false,
       "params": [],
       "responses": {
-        "200": null
+        "201": null
+      }
+    },
+    "POST /api/backups/{name}/restore": {
+      "body_content": [],
+      "body_model": null,
+      "body_required": false,
+      "params": [
+        "path:name!"
+      ],
+      "responses": {
+        "200": null,
+        "422": "HTTPValidationError"
+      }
+    },
+    "POST /api/factory-reset": {
+      "body_content": [
+        "application/json"
+      ],
+      "body_model": "FactoryReset",
+      "body_required": false,
+      "params": [],
+      "responses": {
+        "200": null,
+        "422": "HTTPValidationError"
       }
     },
     "POST /api/friends": {
@@ -752,6 +809,18 @@
       "params": [],
       "responses": {
         "200": null
+      }
+    },
+    "POST /api/steam/signin/check": {
+      "body_content": [
+        "application/json"
+      ],
+      "body_model": "SteamSigninCheckIn",
+      "body_required": false,
+      "params": [],
+      "responses": {
+        "200": null,
+        "422": "HTTPValidationError"
       }
     },
     "POST /api/storage/cleanup": {

@@ -11,7 +11,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pr1maly"
-version = "1.0.1"
+version = "1.1.0"
 description = "CS2 local analytics and trend tracker — parses demos, tracks performance over time, stores everything locally"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -25,7 +25,7 @@ authors = [{ name = "pr1malator" }]
 # Ranges here, exact pins in requirements.txt. Applications want a reproducible
 # install; this table describes what the code actually supports.
 dependencies = [
-    "demoparser2==0.41.2",
+    "demoparser2==0.42.2",
     "pandas>=2.0,<4",
     "fastapi>=0.111,<2",
     "uvicorn[standard]>=0.30,<1",

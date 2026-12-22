@@ -57,6 +57,13 @@
         ]
       },
       {
+        "element": "#auto-sync-account",
+        "event": "change",
+        "fires": [
+          "saveAutoSyncAccount"
+        ]
+      },
+      {
         "element": "#auto-sync-interval",
         "event": "change",
         "fires": [
@@ -179,14 +186,14 @@
         ]
       },
       {
-        "element": "#settings-steam-panel > div:nth-of-type(2) > div:nth-of-type(4) > button",
+        "element": "#settings-steam-panel > div:nth-of-type(2) > div:nth-of-type(5) > button",
         "event": "click",
         "fires": [
           "saveSteamApiKey"
         ]
       },
       {
-        "element": "#settings-steam-panel > div:nth-of-type(2) > div:nth-of-type(7) > button",
+        "element": "#settings-steam-panel > div:nth-of-type(2) > div:nth-of-type(8) > button",
         "event": "click",
         "fires": [
           "saveSteamCodes"
@@ -208,6 +215,13 @@
       },
       {
         "element": "#settings-tab-ai",
+        "event": "click",
+        "fires": [
+          "switchSettingsTab"
+        ]
+      },
+      {
+        "element": "#settings-tab-backups",
         "event": "click",
         "fires": [
           "switchSettingsTab"
@@ -368,6 +382,13 @@
         "event": "click",
         "fires": [
           "hideSteamQr"
+        ]
+      },
+      {
+        "element": "#steam-signin-check-btn",
+        "event": "click",
+        "fires": [
+          "checkSteamSignins"
         ]
       },
       {
@@ -700,6 +721,13 @@
         "rerendered": true
       },
       {
+        "element": "#auto-sync-account",
+        "event": "change",
+        "fires": [
+          "saveAutoSyncAccount"
+        ]
+      },
+      {
         "element": "#auto-sync-interval",
         "event": "change",
         "fires": [
@@ -970,14 +998,14 @@
         ]
       },
       {
-        "element": "#settings-steam-panel > div:nth-of-type(2) > div:nth-of-type(4) > button",
+        "element": "#settings-steam-panel > div:nth-of-type(2) > div:nth-of-type(5) > button",
         "event": "click",
         "fires": [
           "saveSteamApiKey"
         ]
       },
       {
-        "element": "#settings-steam-panel > div:nth-of-type(2) > div:nth-of-type(7) > button",
+        "element": "#settings-steam-panel > div:nth-of-type(2) > div:nth-of-type(8) > button",
         "event": "click",
         "fires": [
           "saveSteamCodes"
@@ -999,6 +1027,13 @@
       },
       {
         "element": "#settings-tab-ai",
+        "event": "click",
+        "fires": [
+          "switchSettingsTab"
+        ]
+      },
+      {
+        "element": "#settings-tab-backups",
         "event": "click",
         "fires": [
           "switchSettingsTab"
@@ -1152,6 +1187,13 @@
         "event": "click",
         "fires": [
           "hideSteamQr"
+        ]
+      },
+      {
+        "element": "#steam-signin-check-btn",
+        "event": "click",
+        "fires": [
+          "checkSteamSignins"
         ]
       },
       {
@@ -1334,6 +1376,13 @@
       },
       {
         "element": "#settings-tab-ai",
+        "event": "click",
+        "fires": [
+          "switchSettingsTab"
+        ]
+      },
+      {
+        "element": "#settings-tab-backups",
         "event": "click",
         "fires": [
           "switchSettingsTab"

@@ -46,15 +46,25 @@ def test_upload_rejects_non_dem():
 
 
 def test_upload_requires_steam_id(tmp_path):
-    # Clear default steam ID so we can test the guard
+    """Uploading without a Steam ID is refused rather than guessed at.
+
+    The directory is created here because data/ is gitignored and the app makes
+    it on first write, so a fresh clone does not have one — this test used to
+    write into a directory that was not there and fail with FileNotFoundError
+    on every machine except one that had already run the app.
+
+    And it puts back exactly what it found, including the case where it found
+    nothing: an empty data/steamID left behind is a file the app reads on the
+    next start.
+    """
     from src.api.deps import steam_id_path
-    if steam_id_path().exists():
-        original = steam_id_path().read_text()
-    else:
-        original = None
+
+    path = steam_id_path()
+    original = path.read_text() if path.exists() else None
+    path.parent.mkdir(parents=True, exist_ok=True)
 
     try:
-        steam_id_path().write_text("")
+        path.write_text("")
         resp = client.post(
             "/api/matches/upload",
             files={"file": ("test.dem", b"fake", "application/octet-stream")},
@@ -63,8 +73,10 @@ def test_upload_requires_steam_id(tmp_path):
         # Either 400 (no steam id) or 422 (unparseable demo) is acceptable
         assert resp.status_code in (400, 422)
     finally:
-        if original is not None:
-            steam_id_path().write_text(original)
+        if original is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(original)
 
 
 def test_list_matches_empty():

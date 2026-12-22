@@ -18,6 +18,7 @@ from src.api.deps import (
     _save_friends,
     _save_onboarding,
     _save_sync_config,
+    _steam_auth_status_store,
     _steam_ledger_store,
     _steam_tokens_store,
     _stop_auto_sync,
@@ -29,11 +30,12 @@ from src.api.schemas import (
     AccountUpdate,
     ConfigResponse,
     ConfigUpdate,
+    FactoryReset,
     FriendCreate,
     UpdateConfig,
     UpdateStatusResponse,
 )
-from src.services import updates
+from src.services import backup, updates
 
 router = APIRouter()
 
@@ -224,7 +226,7 @@ def set_update_config(body: UpdateConfig):
 # Factory Reset
 # ---------------------------------------------------------------------------
 @router.post("/api/factory-reset")
-def factory_reset():
+def factory_reset(body: FactoryReset | None = None):
     """Delete everything the user owns and return to a fresh install.
 
     It used to leave four files behind, two of which are credentials:
@@ -236,6 +238,10 @@ def factory_reset():
 
     Auto-Sync is stopped first. Left running it would carry on downloading
     with the tokens this is about to delete, and write a new ledger behind it.
+
+    Backups are the exception, and hold those credentials too. They stay unless
+    the request says otherwise, so that a reset nobody meant can be undone; the
+    page says so and offers to delete them.
     """
     from src.database import _DEFAULT_DB_PATH as db_path
 
@@ -274,6 +280,9 @@ def factory_reset():
                   updates.config_store, updates.cache_store):
         attempt(f"Settings ({store.name})", store.delete)
 
+    # Not a credential, but it names the accounts.
+    attempt("Steam sign-in status", _steam_auth_status_store.delete)
+
     attempt("SteamID", lambda: steam_id_path().unlink(missing_ok=True))
 
     def clear_ai_keys() -> None:
@@ -289,6 +298,9 @@ def factory_reset():
         store.write(cfg)
 
     attempt("AI config", clear_ai_keys)
+
+    if body and body.delete_backups:
+        attempt("Backups", backup.delete_all)
 
     if errors:
         return {"status": "partial", "errors": errors}

@@ -42,6 +42,7 @@ from src.database import (
     get_tags,
     get_tags_for_all_matches,
     move_chat_history,
+    move_duplicate_demos,
     save_chat_message,
     save_match,
     update_context_notes,
@@ -546,6 +547,7 @@ def _replace_match_from_demo(
     for tag in old_tags:
         add_tag(conn, new_match_id, tag)
     move_chat_history(conn, old_match_id, new_match_id)
+    move_duplicate_demos(conn, old_match_id, new_match_id)
     delete_match(conn, old_match_id)
     return new_match_id, stats
 

@@ -17,6 +17,8 @@ import os
 import re
 import threading
 import time
+from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +32,7 @@ from src.config import store as store_module
 from src.config.settings import DATA_DIR, FETCHER_DIR
 from src.config.store import JsonStore
 from src.database import get_connection, get_imported_demo_files
+from src.services import steam_signin
 from src.services.auto_sync import (
     DEFAULTS as auto_sync_defaults,
     AutoSync,
@@ -299,6 +302,10 @@ _steam_tokens_store = JsonStore("steam_tokens.json", private=True)
 _steam_ledger_store = JsonStore("steam_sharecodes.json", private=True)
 
 
+# Steam's last word on each token, written by the fetcher. Holds no credential.
+_steam_auth_status_store = JsonStore("steam_auth_status.json")
+
+
 _STEAM_TOKENS_FILE = _steam_tokens_store.path
 
 
@@ -374,6 +381,26 @@ def _run_steam_job_sync(job_type: str, args: list[str]) -> int:
     return _steam_jobs.run(args)
 
 
+def _steam_signins() -> dict[str, dict[str, Any]]:
+    """Whether each account can still sign in, by account name."""
+    tokens = _steam_tokens_store.read()
+    verdicts = _steam_auth_status_store.read()
+    now = datetime.now(UTC)
+    return {
+        a["name"]: steam_signin.describe(tokens.get(a["name"]), verdicts.get(a["name"]), now)
+        for a in _load_accounts()
+        if a.get("name")
+    }
+
+
+def _auto_sync_signin_problem() -> dict[str, Any] | None:
+    return steam_signin.problem(_steam_signins(), _load_auto_sync_config().get("account"))
+
+
+def _auto_sync_signin_due() -> list[str]:
+    return steam_signin.due(_steam_signins(), _load_auto_sync_config().get("account"))
+
+
 def _steam_account_rows() -> tuple[list[dict[str, Any]], int]:
     """Per-account fetcher state, and how many matches are outstanding overall.
 
@@ -382,6 +409,7 @@ def _steam_account_rows() -> tuple[list[dict[str, Any]], int]:
     """
     accounts = _load_accounts()
     stored_tokens = _steam_tokens_store.read()
+    signins = _steam_signins()
     ledger = _read_steam_ledger()
     ledger_accounts = ledger.get("accounts", {}) or {}
 
@@ -413,8 +441,12 @@ def _steam_account_rows() -> tuple[list[dict[str, Any]], int]:
             {
                 "name": name,
                 "steam_id": account.get("steam_id"),
+                # A token is stored. Whether Steam still takes it is "signin".
                 "authenticated": name in stored_tokens,
+                "signin": signins.get(name),
                 "configured": bool(entry.get("authCode")),
+                # Why Steam would not list this account's matches last time.
+                "walk_error": entry.get("walkError"),
                 "walk_enabled": walk_enabled,
                 "download_enabled": download_enabled,
                 "outstanding": outstanding,
@@ -463,8 +495,9 @@ def _auto_import_one(filename: str) -> bool:
             summary = " ".join(
                 part for part in (entry.get("map_name"), entry.get("player_name")) if part
             )
-            _job_log(f"Imported {filename}{' — ' + summary if summary else ''}")
-            _auto_note(f"Imported {summary or filename}")
+            done = "Already had" if entry.get("duplicate") else "Imported"
+            _job_log(f"{done} {filename}{' — ' + summary if summary else ''}")
+            _auto_note(f"{done} {summary or filename}")
             if entry.get("parse_warning"):
                 _job_log(f"Warning: {entry['parse_warning']}")
             cleanup = outcome.get("cleanup") or {}
@@ -495,6 +528,9 @@ _auto_sync = AutoSync(
         outstanding=lambda: _steam_account_rows()[1],
         run_job=lambda job_type, args: _run_steam_job_sync(job_type, args),
         last_job_error=lambda: _steam_jobs.last_error(),
+        signin_problem=lambda: _auto_sync_signin_problem(),
+        signin_due=lambda: _auto_sync_signin_due(),
+        history_problem=lambda: _auto_sync_history_problem(),
     )
 )
 
@@ -519,6 +555,21 @@ def _start_auto_sync() -> None:
     _auto_sync.start()
 
 
+def _auto_sync_history_problem() -> str | None:
+    """Which tracked accounts are not being checked for matches, and why."""
+    failing = [
+        (row["name"], row["walk_error"]) for row in _steam_account_rows()[0]
+        if row["configured"] and row["walk_enabled"] and row["walk_error"]
+    ]
+    stale = [name for name, error in failing if error.get("staleCode")]
+    parts = []
+    if stale:
+        parts.append(f"{', '.join(stale)} not checked: enter a recent share code under Settings, Steam.")
+    parts += [f"{name} not checked: {error.get('message')}"
+              for name, error in failing if not error.get("staleCode")]
+    return " ".join(parts) or None
+
+
 def _auto_sync_snapshot() -> dict:
     cfg = _load_auto_sync_config()
     state = _auto_sync.snapshot()
@@ -526,6 +577,15 @@ def _auto_sync_snapshot() -> dict:
     state["enabled"] = bool(cfg["enabled"])
     state["running"] = _auto_sync.is_running()
     state["presence"] = _presence_cache["value"]
+    # Reported whatever the loop is doing, so the question is on screen while
+    # a demo is still importing and not only once the loop gets stuck on it.
+    signins = _steam_signins()
+    state["signin"] = {
+        "problem": steam_signin.problem(signins, cfg.get("account")),
+        "accounts": [
+            {"name": name, "state": s["state"]} for name, s in signins.items()
+        ],
+    }
     return state
 
 
@@ -646,6 +706,34 @@ def _resume_auto_sync() -> None:
             _start_auto_sync()
     except Exception:
         logging.exception("could not resume auto-sync")
+
+
+@contextmanager
+def _data_replaced():
+    """Hold everything that writes while the user's data is swapped underneath it.
+
+    Refuses if the user has something running. Auto-Sync is paused instead, and
+    picked up afterwards from whatever settings are there by then.
+    """
+    job = _job_snapshot()
+    if job["running"] and not job["auto"]:
+        raise HTTPException(status_code=409, detail=f"A {job['type']} job is running. Try again when it has finished.")
+    _stop_auto_sync()
+    try:
+        # An import cannot be interrupted, only waited for. The loop as well as
+        # its job: one that is still ending cannot be started again.
+        deadline = time.monotonic() + 60
+        while (_job_snapshot()["running"] or _auto_sync.is_running()) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        _job_claim("restore")
+        try:
+            yield
+        except BaseException:
+            _job_release(1)
+            raise
+        _job_release(0)
+    finally:
+        _resume_auto_sync()
 
 
 # The merged assessment, plus the two stores it replaced. Those are still read

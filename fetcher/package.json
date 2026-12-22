@@ -6,6 +6,7 @@
   "license": "MIT",
   "scripts": {
     "auth": "node auth.js",
+    "check-auth": "node check-auth.js",
     "start": "node fetch.js",
     "status": "node auth.js --status",
     "codes": "node sharecodes.js",

@@ -12,7 +12,7 @@
 #
 # Dev tooling (pytest, ruff, mypy) lives in pyproject.toml: pip install -e ".[dev]"
 
-demoparser2==0.41.2
+demoparser2==0.42.2
 pandas==3.0.2
 fastapi==0.136.0
 uvicorn[standard]==0.45.0

@@ -1220,6 +1220,7 @@ MINIMAP — <span id="minimap-title">Round ?</span>
       <button id="settings-tab-steam" data-action="switchSettingsTab" data-args='["steam"]' class="w-full text-left whitespace-nowrap px-4 py-2 rounded-lg text-[10px] font-bold uppercase tracking-widest transition-all bg-surface-container-highest text-on-surface-variant hover:bg-white/10">Steam</button>
       <button id="settings-tab-storage" data-action="switchSettingsTab" data-args='["storage"]' class="w-full text-left whitespace-nowrap px-4 py-2 rounded-lg text-[10px] font-bold uppercase tracking-widest transition-all bg-surface-container-highest text-on-surface-variant hover:bg-white/10">Storage</button>
       <button id="settings-tab-reanalyze" data-action="switchSettingsTab" data-args='["reanalyze"]' class="w-full text-left whitespace-nowrap px-4 py-2 rounded-lg text-[10px] font-bold uppercase tracking-widest transition-all bg-surface-container-highest text-on-surface-variant hover:bg-white/10">Re-analyze</button>
+      <button id="settings-tab-backups" data-action="switchSettingsTab" data-args='["backups"]' class="w-full text-left whitespace-nowrap px-4 py-2 rounded-lg text-[10px] font-bold uppercase tracking-widest transition-all bg-surface-container-highest text-on-surface-variant hover:bg-white/10">Backups</button>
       <button id="settings-tab-updates" data-action="switchSettingsTab" data-args='["updates"]' class="w-full text-left whitespace-nowrap px-4 py-2 rounded-lg text-[10px] font-bold uppercase tracking-widest transition-all bg-surface-container-highest text-on-surface-variant hover:bg-white/10">Updates</button>
       <button id="settings-tab-reset" data-action="switchSettingsTab" data-args='["reset"]' class="w-full text-left whitespace-nowrap px-4 py-2 rounded-lg text-[10px] font-bold uppercase tracking-widest transition-all bg-surface-container-highest text-on-surface-variant hover:bg-white/10">Reset</button>
     </nav>
@@ -1300,7 +1301,11 @@ MINIMAP — <span id="minimap-title">Round ?</span>
         <h3 class="font-headline text-[11px] font-bold uppercase tracking-widest text-primary mb-3 flex items-center gap-2">
           <span class="material-symbols-outlined text-sm">tune</span> Steam Fetcher Setup
         </h3>
-        <div id="steam-accounts" class="space-y-1.5 mb-4"></div>
+        <div id="steam-accounts" class="space-y-1.5 mb-2"></div>
+        <div class="flex items-center justify-between gap-3 mb-4">
+          <p id="steam-signin-status" class="text-[9px] text-on-surface-variant leading-relaxed"></p>
+          <button id="steam-signin-check-btn" data-action="checkSteamSignins" class="shrink-0 px-3 py-1.5 rounded-lg bg-primary/20 text-primary text-[10px] font-bold uppercase tracking-widest hover:bg-primary/30 transition-colors disabled:opacity-40">Check sign-ins</button>
+        </div>
 
         <div id="steam-qr-panel" class="hidden mb-4 p-4 rounded-xl bg-surface-container-highest/60 border border-primary/20 text-center">
           <p id="steam-qr-title" class="text-[10px] font-bold uppercase tracking-widest text-primary mb-3"></p>
@@ -1341,14 +1346,15 @@ MINIMAP — <span id="minimap-title">Round ?</span>
         </div>
         <select id="steam-code-account" class="w-full bg-surface-container-highest text-on-surface text-xs p-3 rounded-lg border border-transparent focus:border-primary/30 focus:ring-0 mb-2"></select>
         <div class="flex gap-2 mb-2">
-          <input id="steam-auth-code" type="text" placeholder="Auth code (XXXX-XXXXX-XXXX)" class="flex-1 bg-surface-container-highest text-on-surface text-xs p-3 rounded-lg border border-transparent focus:border-primary/30 focus:ring-0"/>
+          <input id="steam-auth-code" type="text" placeholder="Auth code (only needed once)" class="flex-1 bg-surface-container-highest text-on-surface text-xs p-3 rounded-lg border border-transparent focus:border-primary/30 focus:ring-0"/>
           <input id="steam-share-code" type="text" placeholder="CSGO-xxxxx-xxxxx-xxxxx-xxxxx-xxxxx" class="flex-1 bg-surface-container-highest text-on-surface text-xs p-3 rounded-lg border border-transparent focus:border-primary/30 focus:ring-0"/>
           <button data-action="saveSteamCodes" class="px-4 py-2 rounded-lg bg-primary/20 text-primary text-[10px] font-bold uppercase tracking-widest hover:bg-primary/30 transition-colors">Save</button>
         </div>
         <p id="steam-codes-status" class="text-[9px] text-on-surface-variant"></p>
         <p class="text-[9px] text-on-surface-variant mt-2 leading-relaxed">
           Both codes come from Steam's CS2 game-data page, opened in a browser while signed in as that
-          account. The auth code does not expire.
+          account. The auth code does not expire. The share code does: Steam stops accepting one after a few
+          months, so if an account says its share code is too old, enter a recent one here.
         </p>
       </div>
     </div>
@@ -1389,13 +1395,14 @@ MINIMAP — <span id="minimap-title">Round ?</span>
     </div>
     </div>
     <div id="settings-reanalyze-panel" class="hidden"></div>
+    <div id="settings-backups-panel" class="hidden"></div>
     <div id="settings-updates-panel" class="hidden"></div>
     <div id="settings-reset-panel" class="hidden">
       <div class="text-center mb-6">
         <span class="material-symbols-outlined text-4xl text-error mb-3 block">warning</span>
         <h3 class="font-headline text-sm font-bold uppercase tracking-widest mb-2">Factory Reset</h3>
         <p class="text-xs text-on-surface-variant leading-relaxed max-w-sm mx-auto">
-          This will permanently delete <span class="text-error font-bold">all match data</span>, accounts, friends, AI roles, and settings. The application will return to a fresh-install state.
+          This will delete <span class="text-error font-bold">all match data</span>, accounts, friends, AI roles, and settings. The application will return to a fresh-install state.
         </p>
       </div>
       <div class="p-4 rounded-xl bg-error/5 border border-error/20 mb-6">
@@ -1410,7 +1417,13 @@ MINIMAP — <span id="minimap-title">Round ?</span>
       <div class="space-y-3">
         <label class="flex items-center gap-3 cursor-pointer select-none">
           <input type="checkbox" id="reset-confirm-check" class="w-4 h-4 rounded bg-surface-container-highest border-white/20 text-error focus:ring-error/30 focus:ring-offset-0" data-action="syncFactoryResetButton" data-event="change">
-          <span class="text-xs text-on-surface-variant">I understand this cannot be undone</span>
+          <span class="text-xs text-on-surface-variant">I understand this deletes everything listed above</span>
+        </label>
+        <label class="flex items-start gap-3 cursor-pointer select-none">
+          <input type="checkbox" id="reset-backups-check" class="mt-0.5 w-4 h-4 rounded bg-surface-container-highest border-white/20 text-error focus:ring-error/30 focus:ring-offset-0">
+          <span class="text-xs text-on-surface-variant">Delete my backups too
+            <span class="block text-[10px] text-on-surface-variant/70 mt-0.5">Without this, a backup can bring everything back. Tick it before handing this machine on: backups contain your Steam sign-ins and API keys.</span>
+          </span>
         </label>
         <button id="reset-btn" disabled data-action="doFactoryReset" class="w-full bg-gradient-to-r from-error to-error-dim py-3 rounded-full font-headline text-xs font-bold uppercase tracking-widest text-on-error shadow-[0_0_15px_rgba(255,100,100,0.3)] hover:scale-[1.02] transition-transform disabled:opacity-30 disabled:pointer-events-none">
           Reset Everything
@@ -1481,7 +1494,7 @@ MINIMAP — <span id="minimap-title">Round ?</span>
 
   </div>
 </div>
-<script type="module" src="js/match-breakdown.js?v=2"></script>
+<script type="module" src="js/match-breakdown.js?v=3"></script>
 
 <!-- ═══════════════════════════════════════════════════════════════════ -->
 <!-- AUTO-SYNC MODAL                                                      -->
@@ -1507,6 +1520,15 @@ MINIMAP — <span id="minimap-title">Round ?</span>
       <button data-action="closeAutoSyncModal openSettingsModal switchSettingsTab" data-args='[[], [], ["steam"]]' class="px-3 py-1.5 rounded-lg bg-primary/20 text-primary text-[10px] font-bold uppercase tracking-widest hover:bg-primary/30 transition-colors flex items-center gap-1">
         <span class="material-symbols-outlined text-[13px]">tune</span> Open Steam Setup
       </button>
+    </div>
+
+    <!-- Shown when Steam has refused the sign-in Auto-Sync relies on. Retrying
+         cannot fix that, so it asks. Filled in by renderAutoSyncSignin. -->
+    <div id="auto-sync-signin" role="alert" class="hidden mb-4 p-4 rounded-xl bg-error/10 border border-error/30">
+      <p class="text-[11px] font-bold uppercase tracking-widest text-error mb-1">Steam sign-in needed</p>
+      <p id="auto-sync-signin-text" class="text-[10px] text-on-surface-variant leading-relaxed mb-3"></p>
+      <div id="auto-sync-signin-actions" class="flex flex-wrap gap-2"></div>
+      <p id="auto-sync-signin-error" class="text-[9px] text-error leading-relaxed mt-2"></p>
     </div>
 
     <!-- Manual Fetch is a burst: check, then pull the whole backlog at once.
@@ -1543,6 +1565,14 @@ MINIMAP — <span id="minimap-title">Round ?</span>
       <div id="auto-sync-skipped" class="hidden mb-3 px-3 py-2 rounded-lg bg-error/10 border border-error/30">
         <p class="text-[9px] text-error leading-relaxed"></p>
       </div>
+
+      <!-- Which account signs in. Any account can fetch any other's matches. -->
+      <div class="flex items-center gap-2 mb-1">
+        <label for="auto-sync-account" class="text-[9px] text-on-surface-variant whitespace-nowrap">Sign in as</label>
+        <select id="auto-sync-account" data-action="saveAutoSyncAccount" data-event="change"
+                class="flex-1 bg-surface-container-highest text-on-surface text-[10px] p-2 rounded-lg border border-transparent focus:border-primary/30 focus:ring-0"></select>
+      </div>
+      <p id="auto-sync-account-note" class="text-[9px] text-on-surface-variant/70 mb-3 leading-relaxed"></p>
 
       <!-- Interval -->
       <div class="flex items-center gap-2 mb-2">

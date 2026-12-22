@@ -23,9 +23,14 @@ from src.api.deps import (
     steam_id_path,
 )
 from src.database import (
+    add_duplicate_demo,
     add_tag,
+    find_same_match,
     get_imported_filenames,
+    get_match,
+    get_tags,
     save_match,
+    update_context_notes,
 )
 from src.parser import extract_player_names, parse_info_file, read_demo_map
 from src.services.import_service import (
@@ -36,6 +41,24 @@ from src.services.import_service import (
 )
 
 router = APIRouter()
+
+
+def _save_new(
+    conn, stats: dict[str, Any], *, filename: str, steam_id: str,
+    match_date: str | None, context_notes: str = "",
+) -> tuple[str, bool]:
+    """Store a match, unless it is already there. Returns its id and whether it was."""
+    existing = find_same_match(conn, stats, steam_id)
+    if existing:
+        add_duplicate_demo(conn, existing, filename)
+        # Notes typed for this upload are kept, but never over earlier ones.
+        if context_notes and not (get_match(conn, existing) or {}).get("context_notes"):
+            update_context_notes(conn, existing, context_notes)
+        return existing, True
+    return save_match(
+        conn, stats, filename=filename, steam_id=steam_id,
+        context_notes=context_notes, match_date=match_date,
+    ), False
 
 
 # ---------------------------------------------------------------------------
@@ -140,7 +163,7 @@ def upload_demo(
         Path(tmp_path).unlink(missing_ok=True)
 
     conn = _db()
-    match_id = save_match(
+    match_id, duplicate = _save_new(
         conn,
         stats,
         filename=file.filename,
@@ -150,13 +173,17 @@ def upload_demo(
     )
 
     # Add tags
+    present = set(get_tags(conn, match_id))
     for tag in tags.split(","):
         tag = tag.strip()
-        if tag:
+        if tag and tag not in present:
             add_tag(conn, match_id, tag)
 
     conn.close()
-    return {"match_id": match_id, "stats": _match_summary(stats)}
+    response = {"match_id": match_id, "stats": _match_summary(stats)}
+    if duplicate:
+        response["duplicate"] = True
+    return response
 
 # ---------------------------------------------------------------------------
 # Bulk upload
@@ -229,7 +256,7 @@ def upload_demos_bulk(
             Path(tmp_path).unlink(missing_ok=True)
 
         conn = _db()
-        match_id = save_match(
+        match_id, duplicate = _save_new(
             conn,
             stats,
             filename=fname,
@@ -242,6 +269,8 @@ def upload_demos_bulk(
 
         entry["status"] = "ok"
         entry["match_id"] = match_id
+        if duplicate:
+            entry["duplicate"] = True
         entry["player_name"] = acct_name or stats.get("player_name", "?")
         entry["player_steam_id"] = sid
         entry["map_name"] = stats.get("map_name")
@@ -418,7 +447,7 @@ def sync_process(body: dict):
             continue
 
         conn = _db()
-        match_id = save_match(
+        match_id, duplicate = _save_new(
             conn, stats, filename=fname, steam_id=sid, match_date=info_date,
         )
         conn.close()
@@ -427,6 +456,8 @@ def sync_process(body: dict):
 
         entry["status"] = "ok"
         entry["match_id"] = match_id
+        if duplicate:
+            entry["duplicate"] = True
         entry["player_name"] = acct_name or stats.get("player_name", "?")
         entry["map_name"] = stats.get("map_name")
         entry["stats"] = _match_summary(stats)
